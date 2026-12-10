@@ -93,11 +93,10 @@ def ensure_test_certificates(
 
     M3Undle validates revocation like any other check, so the CA must publish one: without a distribution point .NET reports
     "revocation status unknown" and rejects the certificate. The CRL (DER) is written to `ca.der.crl`; serve it with `serve_crl`.
+    Regenerate all material before starting the fixtures on every run; persisted certificates and CRLs expire after 30 days.
     """
     directory.mkdir(parents=True, exist_ok=True)
     certs = TestCertificates(directory)
-    if certs.server_cert.exists() and certs.untrusted_cert.exists():
-        return certs
 
     # A real v3 CA (basicConstraints CA:TRUE, keyCertSign): .NET refuses a v1 or constraint-less issuer even when it is trusted.
     (directory / "ca.ext").write_text("basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n")

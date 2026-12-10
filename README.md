@@ -28,6 +28,22 @@ cp lab.env.example lab.env
 `M3UNDLE_LAB_ROLE` is deliberately unsupported; se-lab and this lab have one stack, not
 srv1/srv2 dispatch.
 
+Update the lab checkout with se-lab's shared `./lab sync` command. It fast-forwards the lab and updates its pinned
+submodules; `--stash` preserves tracked local edits before updating. It does not advance submodules beyond the lab's pins.
+
+Every new automated run saves its results in a separate directory under `$M3UNDLE_RUNTIME_DIR/artifacts/runs/` and prints
+the summary path. Reports remain available after teardown:
+
+```bash
+./lab report latest
+./lab report failed
+./lab report failed --include-skipped
+./lab report failed --from-run RUN_ID
+```
+
+The shared failure reporter can also read the older `artifacts/adhoc/results-*.json` files. Those files were overwritten
+per suite and have no reliable run boundary; the separate directories used by new runs preserve their history.
+
 ## Current migration slice
 
 The lifecycle commands are `build`, `pull`, `up`, `run`, `recreate`, `status`, and se-lab's
@@ -181,6 +197,16 @@ The suite uses the lab-only environment `M3UNDLE_NOTIFICATIONS_ALLOW_INSECURE_MA
 plain HTTP, and mounts a throwaway CA as the container's trust anchor. The CA publishes a CRL (served by the suite) because M3Undle
 validates certificate revocation like any other check. Set a stable lab-only `M3UNDLE_ENCRYPTION_KEY` in `lab.env`; secrets cannot be
 stored without one.
+
+Setup generates a fresh CA, SMTP certificate and CRL before starting the fixtures on every run. These are disposable lab
+credentials with a 30-day lifetime; existing files in the runtime directory are replaced so older runs cannot leave expired
+TLS material behind. Production certificate and revocation validation remains enabled.
+
+The certificate renewal regression test needs Python and OpenSSL, without Docker or se-lab dependencies:
+
+```bash
+python3 -W error -m unittest discover -s tests/unit -v
+```
 
 Run it like any other suite, for example `./lab run --only notifications`, or `./lab run --only notifications --case NOTIF-01`
 for one case. The case logic lives in `m3undle_lab/notification_cases.py` and the fixtures in `m3undle_lab/notifications.py`; neither
