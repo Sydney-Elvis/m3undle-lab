@@ -9,11 +9,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from agent import common as lab_common, registry
+from agent import common as lab_common, registry, runtime
 from agent.container import wait_up
 from agent.planning import RunPlan, RunReport
 from agent.status import BaseStatus
 from agent.suites import discover_suites, run_suites, select_suites
+from agent.reporting.suites import write_suite_run_summary
 
 from .analysis import M3UndleAnalysis
 from .database import M3UndleDatabase
@@ -287,6 +288,9 @@ def handle_run(args: argparse.Namespace, config: object) -> int:
         print("Aborted.", flush=True)
         return 1
     started_at = datetime.now(UTC)
+    selected = select_suites(discover_suites(TESTS_DIR), only=args.only, group=args.test_group, case=args.case)
+    if not selected:
+        raise SystemExit("No suites matched the requested case.")
     if args.fresh:
         lab_common.run(lab_common.compose_command("down", "--remove-orphans", extra_compose_files=[HOST_OVERRIDE]), check=False)
         registry.get_database_plugin().reset()
@@ -304,26 +308,37 @@ def handle_run(args: argparse.Namespace, config: object) -> int:
             raise SystemExit("No image is deployed. Pass a target, --pull, or run './lab build <branch>' first.")
         _host_compose_up()
 
-    selected = select_suites(discover_suites(TESTS_DIR), only=args.only, group=args.test_group, case=args.case)
-    summary = run_suites(selected, results_dir=lab_common.runtime_results_dir(), label="M3Undle Lab", base_url=_base_url())
-
-    if args.keep:
-        print("M3Undle left running (--keep).", flush=True)
-    else:
-        lab_common.compose_down()
-        print("M3Undle stopped after the run.", flush=True)
-
-    completed_at = datetime.now(UTC)
     metadata = lab_common.get_deployment_metadata()
+    run_id = lab_common.results_run_id("suites", timestamp=started_at.strftime("%Y%m%dT%H%M%S%fZ"))
+    results_dir = lab_common.runtime_run_artifacts_dir(run_id)
+    try:
+        summary = run_suites(selected, results_dir=results_dir, label="M3Undle Lab", base_url=_base_url())
+        completed_at = datetime.now(UTC)
+        summary_path = write_suite_run_summary(
+            summary.results, results_dir=results_dir, started_at=started_at, completed_at=completed_at,
+            failed=summary.failed, metadata={
+                "source_type": metadata["source_type"], "source_ref": metadata["source_ref"],
+                "product_commit": metadata["source_commit"], "image": metadata["image"],
+            },
+        )
+    finally:
+        if args.keep:
+            print("M3Undle left running (--keep).", flush=True)
+        else:
+            lab_common.compose_down()
+            print("M3Undle stopped after the run.", flush=True)
+
     report = RunReport(label="M3Undle Lab")
     if metadata["source_type"] and metadata["source_ref"]:
         report.add("Source", f"{metadata['source_type']} {metadata['source_ref']}")
     if metadata["source_commit"]:
-        report.add("Lab commit", metadata["source_commit"][:12])
+        report.add("Product commit", metadata["source_commit"][:12])
+    report.add("Lab commit", lab_common.git_commit(runtime.REPO_ROOT, short=True) or "unknown")
     report.add("Started at UTC", started_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
     report.add("Completed at UTC", completed_at.strftime("%Y-%m-%dT%H:%M:%SZ"))
     report.add("Duration", lab_common.format_duration(int((completed_at - started_at).total_seconds())))
     report.add("Result", "FAIL" if summary.failed else "PASS")
+    report.add("Results", str(summary_path))
     report.print()
 
     return 1 if summary.failed else 0

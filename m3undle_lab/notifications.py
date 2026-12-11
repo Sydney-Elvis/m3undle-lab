@@ -1,7 +1,7 @@
 """Real-service fixtures for administrator-notification validation.
 
-Pure stdlib plus the `openssl` and `docker` CLIs; nothing here imports se-lab, so the same helpers drive both the registered
-`notifications` suite and a manual run. They give the suite independent observers: Mailpit's REST API reads what the SMTP
+Protocol helpers plus se-lab's shared TLS fixtures and the `openssl`/`docker` CLIs drive the registered
+`notifications` suite and manual runs. They give the suite independent observers: Mailpit's REST API reads what the SMTP
 server actually received, and a separate Matrix account reads what the homeserver actually stored in the room.
 """
 
@@ -25,6 +25,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from agent.fixtures import tls as tls_fixture
+from agent import polling
+from agent.fixtures.tls import TestCertificates
+
 
 # Pinned and reviewed 2026-10-04 (multi-arch index digests). Bump deliberately, with a re-run of the notifications suite.
 MAILPIT_IMAGE = "axllent/mailpit@sha256:b68349e3a014b90c5610bfb26b2ae36f3892d7b8cf25ee140c6c71c98d2fcf48"  # Mailpit v1.31.4
@@ -38,50 +42,20 @@ class FixtureError(RuntimeError):
 
 
 def wait_for(predicate: Callable[[], Any], *, timeout: float, interval: float = 2.0, what: str = "condition") -> Any:
-    """Poll until the predicate returns something truthy; raises with `what` on timeout."""
-    deadline = time.monotonic() + timeout
-    last: Any = None
-    while time.monotonic() < deadline:
-        last = predicate()
-        if last:
-            return last
-        time.sleep(interval)
-    raise FixtureError(f"Timed out after {timeout:.0f}s waiting for {what}")
+    try:
+        return polling.wait_for(predicate, timeout=timeout, interval=interval, what=what)
+    except TimeoutError as error:
+        raise FixtureError(str(error)) from error
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Locally trusted test CA
 # ---------------------------------------------------------------------------------------------------------------------
 
-@dataclass(frozen=True)
-class TestCertificates:
-    directory: Path
-
-    @property
-    def ca_cert(self) -> Path:
-        return self.directory / "ca.crt"
-
-    @property
-    def server_cert(self) -> Path:
-        return self.directory / "server.crt"
-
-    @property
-    def server_key(self) -> Path:
-        return self.directory / "server.key"
-
-    @property
-    def untrusted_cert(self) -> Path:
-        return self.directory / "untrusted.crt"
-
-    @property
-    def untrusted_key(self) -> Path:
-        return self.directory / "untrusted.key"
 
 
-def _openssl(*args: str, cwd: Path) -> None:
-    result = subprocess.run(["openssl", *args], cwd=cwd, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise FixtureError(f"openssl {' '.join(args[:2])} failed: {result.stderr.strip()}")
+
+
 
 
 def ensure_test_certificates(
@@ -89,69 +63,14 @@ def ensure_test_certificates(
     names: tuple[str, ...] = ("localhost", "notif-smtp", "notif-mailpit", "host.docker.internal"),
     crl_url: str = "http://127.0.0.1:18099/ca.crl",
 ) -> TestCertificates:
-    """A disposable CA, a CA-signed SMTP server certificate that publishes a CRL, and a self-signed one the CA does NOT vouch for.
-
-    M3Undle validates revocation like any other check, so the CA must publish one: without a distribution point .NET reports
-    "revocation status unknown" and rejects the certificate. The CRL (DER) is written to `ca.der.crl`; serve it with `serve_crl`.
-    Regenerate all material before starting the fixtures on every run; persisted certificates and CRLs expire after 30 days.
-    """
-    directory.mkdir(parents=True, exist_ok=True)
-    certs = TestCertificates(directory)
-
-    # A real v3 CA (basicConstraints CA:TRUE, keyCertSign): .NET refuses a v1 or constraint-less issuer even when it is trusted.
-    (directory / "ca.ext").write_text("basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n")
-    _openssl("genrsa", "-out", "ca.key", "2048", cwd=directory)
-    _openssl("req", "-new", "-key", "ca.key", "-subj", "/CN=M3Undle Lab Notification Test CA", "-out", "ca.csr", cwd=directory)
-    _openssl("x509", "-req", "-in", "ca.csr", "-signkey", "ca.key", "-sha256", "-days", "30", "-extfile", "ca.ext", "-out", "ca.crt", cwd=directory)
-
-    # Minimal `openssl ca` database so the CA can sign with a CRL distribution point and publish a CRL.
-    (directory / "index.txt").write_text("")
-    (directory / "serial").write_text("1000\n")
-    (directory / "crlnumber").write_text("01\n")
-    (directory / "ca.cnf").write_text(
-        "[ca]\ndefault_ca=CA_default\n[CA_default]\ndir=.\ndatabase=./index.txt\nnew_certs_dir=.\nserial=./serial\ncrlnumber=./crlnumber\n"
-        "certificate=./ca.crt\nprivate_key=./ca.key\ndefault_md=sha256\ndefault_days=30\ndefault_crl_days=30\npolicy=policy_any\n"
-        "[policy_any]\ncommonName=supplied\n")
-
-    san = ",".join([*(f"DNS:{n}" for n in names), "IP:127.0.0.1"])
-    (directory / "san.cnf").write_text(
-        f"subjectAltName={san}\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
-        f"subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\ncrlDistributionPoints=URI:{crl_url}\n")
-    _openssl("genrsa", "-out", "server.key", "2048", cwd=directory)
-    _openssl("req", "-new", "-key", "server.key", "-subj", "/CN=localhost", "-out", "server.csr", cwd=directory)
-    _openssl("ca", "-batch", "-config", "ca.cnf", "-in", "server.csr", "-out", "server.crt", "-extfile", "san.cnf", "-notext", cwd=directory)
-    _openssl("ca", "-config", "ca.cnf", "-gencrl", "-out", "ca.pem.crl", cwd=directory)
-    _openssl("crl", "-in", "ca.pem.crl", "-outform", "DER", "-out", "ca.der.crl", cwd=directory)
-
-    _openssl("genrsa", "-out", "untrusted.key", "2048", cwd=directory)
-    _openssl("req", "-new", "-key", "untrusted.key", "-subj", "/CN=localhost", "-out", "untrusted.csr", cwd=directory)
-    _openssl("x509", "-req", "-in", "untrusted.csr", "-signkey", "untrusted.key", "-out", "untrusted.crt", "-days", "30", "-sha256", "-extfile", "san.cnf", cwd=directory)
-    for path in directory.iterdir():
-        if path.is_file():
-            path.chmod(0o644)  # read by container users; lab-only material
-    return certs
+    try:
+        return tls_fixture.generate_test_certificates(directory, names, crl_url, ca_label="M3Undle Lab Notification CA")
+    except tls_fixture.CertificateFixtureError as error:
+        raise FixtureError(str(error)) from error
 
 
 def serve_crl(certs: TestCertificates, *, bind: str = "0.0.0.0", port: int = 18099) -> Any:
-    """Serve the CA's CRL so M3Undle's normal revocation check can complete. Returns the server; call shutdown()/server_close()."""
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-    crl = (certs.directory / "ca.der.crl").read_bytes()
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
-            self.send_response(200)
-            self.send_header("Content-Type", "application/pkix-crl")
-            self.send_header("Content-Length", str(len(crl)))
-            self.end_headers()
-            self.wfile.write(crl)
-
-        def log_message(self, *_: Any) -> None:
-            pass
-
-    server = ThreadingHTTPServer((bind, port), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server
+    return tls_fixture.serve_crl(certs, bind=bind, port=port)
 
 
 # ---------------------------------------------------------------------------------------------------------------------

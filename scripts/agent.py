@@ -14,6 +14,11 @@ from agent.runtime import configure
 
 configure(repo_root=REPO_ROOT, product_name="m3undle", env_prefix="M3UNDLE")
 
+try:
+    from agent.reporting.suites import write_suite_run_summary  # noqa: F401,E402
+except ImportError as error:
+    raise SystemExit("This lab needs a newer se-lab with shared suite reporting. Update the lab and its pinned submodule together.") from error
+
 # Product registrations must happen before agent.cli builds its parser.
 import m3undle_lab.commands  # noqa: F401,E402
 

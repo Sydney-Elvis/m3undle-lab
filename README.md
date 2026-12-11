@@ -201,16 +201,16 @@ stored without one.
 Setup generates a fresh CA, SMTP certificate and CRL before starting the fixtures on every run. These are disposable lab
 credentials with a 30-day lifetime; existing files in the runtime directory are replaced so older runs cannot leave expired
 TLS material behind. Production certificate and revocation validation remains enabled.
+Each generated CA also has a unique issuer name, keeping the new CRL separate from prior runs in .NET's Linux CRL cache.
 
-The certificate renewal regression test needs Python and OpenSSL, without Docker or se-lab dependencies:
+The certificate renewal regression test needs Python and OpenSSL, without starting Docker services:
 
 ```bash
 python3 -W error -m unittest discover -s tests/unit -v
 ```
 
 Run it like any other suite, for example `./lab run --only notifications`, or `./lab run --only notifications --case NOTIF-01`
-for one case. The case logic lives in `m3undle_lab/notification_cases.py` and the fixtures in `m3undle_lab/notifications.py`; neither
-imports se-lab, so they can also be driven by hand against any M3Undle that can reach the fixtures.
+for one case. The case logic lives in `m3undle_lab/notification_cases.py` and the fixtures in `m3undle_lab/notifications.py`. TLS/CRL generation and polling use se-lab's shared helpers; manual drivers should include `se-lab` on `PYTHONPATH`.
 
 ## Lineup protection suite
 
