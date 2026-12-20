@@ -200,7 +200,9 @@ def _test_prf_05(ctx: _RecordCollector, client: M3UndleClient, profile_id: str) 
     if status_del not in (200, 204):
         ctx.record("PRF-05", False, f"DELETE profile returned {status_del}")
         return
-    status_ch, body_ch = client.get(f"/api/v1/profiles/{profile_id}/channels")
+    # page/pageSize are required query parameters; without them the API returns 400 before
+    # it looks up the profile, so the not-found path is never exercised.
+    status_ch, body_ch = client.get(f"/api/v1/profiles/{profile_id}/channels?page=1&pageSize=10")
     ctx.record(
         "PRF-05", status_ch in (404, 410) or (status_ch == 200 and body_ch == []),
         f"After delete: GET channels returned {status_ch}: {str(body_ch)[:80]}",
