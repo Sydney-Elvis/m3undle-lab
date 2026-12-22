@@ -197,9 +197,18 @@ def dbm_02(ctx: Any, base_url: str, state: dict[str, Any]) -> None:
     db_path = data_dir / dbm.DB_NAME
     try:
         _stop_stack()
-        seeded = dbm.seed_reclaimable_database(db_path, total_mb=SEED_MB, delete_fraction=DELETE_FRACTION)
+        state["stack_stopped"] = True
+        try:
+            seeded = dbm.seed_reclaimable_database(db_path, total_mb=SEED_MB, delete_fraction=DELETE_FRACTION)
+        except Exception as seed_exc:
+            # Never leave the stack down: later cases and later suites need it.
+            _start_stack(base_url)
+            state["stack_stopped"] = False
+            raise RuntimeError(f"Seeding the database from the host failed: {seed_exc}") from seed_exc
         state["seeded"] = seeded
-        if not _start_stack(base_url):
+        started = _start_stack(base_url)
+        state["stack_stopped"] = False
+        if not started:
             raise RuntimeError("M3Undle did not become healthy after the database was seeded")
         _ensure_published(client, state["profile_id"])
         storage = _storage(client)["storage"]
@@ -470,6 +479,11 @@ def teardown(base_url: str, state: dict[str, Any]) -> None:
         except Exception:
             pass
     # Leave a normal-sized database and no stale marker for the suites that follow.
+    if state.get("stack_stopped"):
+        try:
+            _start_stack(base_url)
+        except Exception:
+            pass
     if state.get("seeded") or (state.get("data_dir") and (Path(state["data_dir"]) / dbm.MARKER_NAME).exists()):
         try:
             data_dir = Path(state["data_dir"])

@@ -129,3 +129,53 @@ def test_wal_bytes_reports_zero_when_there_is_no_wal(tmp_path):
 )
 def test_parse_outcome_tolerates_odd_shapes(body, expected):
     assert dbm.parse_outcome(body) == expected
+
+
+def test_seed_works_when_the_database_file_is_not_writable_by_us(tmp_path):
+    """Container-created (root-owned) databases are read-only to the host user."""
+    db = tmp_path / dbm.DB_NAME
+    _make_db(db)
+    db.chmod(0o444)
+
+    stats = dbm.seed_reclaimable_database(db, total_mb=4, delete_fraction=0.75)
+
+    assert stats["reusableBytes"] >= 2 * dbm.MIB
+    assert (db.stat().st_mode & 0o666) == 0o666  # container can still write it
+    assert not list(tmp_path.glob("*.lab-edit*"))
+    assert dbm.integrity_ok(db)
+
+
+def test_remove_filler_table_works_on_a_read_only_database(tmp_path):
+    db = tmp_path / dbm.DB_NAME
+    _make_db(db)
+    dbm.seed_reclaimable_database(db, total_mb=4)
+    db.chmod(0o444)
+
+    dbm.remove_filler_table(db)
+
+    assert db.stat().st_size < 1 * dbm.MIB
+    assert not list(tmp_path.glob("*.lab-edit*"))
+
+
+def test_a_failed_edit_leaves_the_original_untouched(tmp_path):
+    db = tmp_path / dbm.DB_NAME
+    _make_db(db)
+    original = db.read_bytes()
+
+    with pytest.raises(RuntimeError):
+        with dbm.writable_database(db):
+            raise RuntimeError("boom")
+
+    assert db.read_bytes() == original
+    assert not list(tmp_path.glob("*.lab-edit*"))
+
+
+def test_a_non_empty_wal_is_refused_rather_than_discarded(tmp_path):
+    db = tmp_path / dbm.DB_NAME
+    _make_db(db)
+    (tmp_path / f"{dbm.DB_NAME}-wal").write_bytes(b"committed-data")
+
+    with pytest.raises(RuntimeError, match="not shut down cleanly"):
+        dbm.seed_reclaimable_database(db, total_mb=4)
+
+    assert (tmp_path / f"{dbm.DB_NAME}-wal").exists()
