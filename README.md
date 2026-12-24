@@ -171,6 +171,11 @@ The fixture must contain lab-only endpoints and synthetic credentials. Set one s
 `M3UNDLE_ENCRYPTION_KEY` in `lab.env` before creating it, and keep that key unchanged while the
 fixture is in use.
 
+## Multiple sources
+
+`multi-source` checks combined lineups with two provider simulators on one profile. It skips, without failing, on
+builds that predate multiple sources.
+
 ## Notifications suite (optional)
 
 `tests/test_notifications.py` validates administrator notifications against real services: a pinned Synapse homeserver and a
