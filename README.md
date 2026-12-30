@@ -69,6 +69,16 @@ commit, since the two can diverge (a platform-specific build issue, a broken pub
   deployed image instead of rebuilding, but still redeploys fresh, still runs suites, and
   still tears down.
 
+`run` saves the lab database before the suites and restores it afterwards, pass or fail, so your own
+providers, profiles, mappings, settings and active profile survive. The suites themselves delete every
+provider they find.
+
+- With `--keep`, or if a run is killed, the saved setup stays in `saved-state/` in the runtime
+  directory. The next `up`, `run`, `build` or `pull` restores it, discarding whatever is in the lab by
+  then. `up --refresh` and `recreate` leave the test data alone.
+- `--fresh` is a permanent reset: the lab is empty after the run too.
+- `saved-state.previous/` holds the last setup that was restored, in case you need it.
+
 A typical release flow, each step left running only long enough to check it, then torn down
 by `run` itself:
 

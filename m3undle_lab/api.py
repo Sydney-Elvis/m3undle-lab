@@ -115,6 +115,11 @@ class HoldOpenStream:
 
 
 class M3UndleClient:
+    #: Profiles M3Undle made for providers these suites created. Deleting a
+    #: provider leaves its profile behind, so clear_existing_providers() removes
+    #: them. Shared by all instances: suites create several clients each.
+    _created_profile_ids: set[str] = set()
+
     def __init__(self, base_url: str) -> None:
         self.base_url = base_url.rstrip("/")
         self.provider_id: str | None = None
@@ -310,6 +315,8 @@ class M3UndleClient:
         status, body = self.post("/api/v1/providers/upsert", payload)
         if status not in (200, 201) or not isinstance(body, dict):
             raise RuntimeError(f"upsert_provider failed {status}: {body}")
+        if body.get("action") == "created":
+            self._track_created_profiles(body.get("provider"))
         return body
 
     def create_xtream_provider(
@@ -336,7 +343,13 @@ class M3UndleClient:
         })
         if status not in (200, 201) or not isinstance(body, dict):
             raise RuntimeError(f"create_xtream_provider failed {status}: {body}")
+        self._track_created_profiles(body)
         return body
+
+    def _track_created_profiles(self, provider: Any) -> None:
+        """Remember the profile made for a provider that was created without naming one."""
+        ids = provider.get("associatedProfileIds") if isinstance(provider, dict) else None
+        self._created_profile_ids.update(str(pid) for pid in ids or [] if pid)
 
     def activate_provider(self, provider_id: str) -> None:
         """
@@ -386,9 +399,27 @@ class M3UndleClient:
             return False
         return False
 
+    def delete_created_profiles(self, *, timeout_seconds: float = 60.0) -> None:
+        """Delete the profiles tracked in _created_profile_ids, and no others.
+
+        A leftover profile is only clutter, so a failure is reported, not raised.
+        """
+        for profile_id in sorted(self._created_profile_ids):
+            deadline = time.monotonic() + timeout_seconds
+            while True:
+                status, body = self.delete(f"/api/v1/profiles/{profile_id}")
+                if status in (200, 204, 404):
+                    self._created_profile_ids.discard(profile_id)
+                    break
+                if status != 409 or time.monotonic() >= deadline:
+                    print(f"Profile {profile_id} was not deleted: status={status} body={body}", flush=True)
+                    break
+                self.wait_snapshot_idle(timeout_seconds=20.0)
+                time.sleep(1.0)
+
     def clear_existing_providers(self, *, timeout_seconds: float = 60.0) -> None:
         """
-        Delete all configured providers before suite setup.
+        Delete all configured providers, and the profiles suites created, before suite setup.
 
         The integration suites use short-lived local simulators. If an earlier
         suite leaves enabled providers behind, later refreshes can re-fetch
@@ -418,6 +449,8 @@ class M3UndleClient:
                 )
             else:
                 raise RuntimeError(f"provider cleanup timed out for {provider_id}")
+
+        self.delete_created_profiles()
 
     def get_profile(self, profile_id: str) -> dict | None:
         profiles = self.list_profiles()
