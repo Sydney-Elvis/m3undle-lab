@@ -14,7 +14,6 @@ import time
 import urllib.request
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -42,6 +41,8 @@ BACKUP_CHANNEL = {ONE: "one-backup", TWO: "two-backup", EMPTY: "empty-backup"}
 
 # M3Undle allows 12 seconds in all. The margin is for a busy lab host.
 START_BUDGET_SECONDS = 15.0
+# 1316 bytes this often is just about the clip's own speed, as from a provider that sends no burst.
+REAL_TIME_INTERVAL_MS = 11
 # Longer than the 5 seconds one source gets, short enough not to hold up the next case.
 HANG_MS = 9000
 
@@ -388,21 +389,31 @@ def generated_hls_falls_back(ctx: Any, state: dict[str, Any]) -> None:
                f"segments={len(segments)} first_byte={first_byte!r} primary_opened={primary} backup_opened={backup} error={error}")
 
 
-def _same_channels(current: dict[str, lineup.Entry], original: dict[str, lineup.Entry]) -> bool:
-    """Same channels, numbers, guide IDs and stream keys.
+@SUITE.case("SRC-13")
+def recovered_primary_sending_in_real_time(ctx: Any, state: dict[str, Any]) -> None:
+    """After recent failures M3Undle remuxes a channel, and the slower start must not count as another failure."""
+    if not _ready(ctx, state, "SRC-13", "assigned"):
+        return
+    lab: Lab = state["lab"]
+    for _ in range(3):
+        lab.reset()
+        lab.fail_with("primary", "two", failure_mode="http_error", failure_status_code=503)
+        viewer, _ = _watch(lab.url(TWO))
+        viewer.stop()
 
-    The file name after the key comes from the provider in use, and M3Undle ignores it
-    when it serves a stream, so it is not part of a channel's identity.
-    """
-    def identity(entries: dict[str, lineup.Entry]) -> dict[str, lineup.Entry]:
-        return {name: replace(entry, url_path=entry.url_path.split("/")[2]) for name, entry in entries.items()}
-
-    return identity(current) == identity(original)
+    lab.reset()
+    lab.fail_with("primary", "two", chunk_interval_ms=REAL_TIME_INTERVAL_MS)
+    viewer, seconds = _watch(lab.url(TWO))
+    relays = [str(session.get("relayMode")) for session in lab.client.get_active_sessions()]
+    primary, backup = lab.opened("primary", "two"), lab.opened("backup", "two-backup")
+    viewer.stop()
+    ctx.record("SRC-13", seconds is not None and primary == 1 and backup == 0 and relays == ["FfmpegCleanRemux"],
+               f"media_after={seconds}s primary_opened={primary} backup_opened={backup} relays={relays}")
 
 
 def _keeps_playing_from_backup(lab: Lab, original: dict[str, lineup.Entry]) -> tuple[bool, str]:
     """Every channel has a backup, so the whole lineup should outlive its provider."""
-    same, entries = lineup.wait_published(lab.client, lambda current: _same_channels(current, original))
+    same, entries = lineup.wait_published(lab.client, lambda current: current == original)
     lab.reset()
     # The URL a client saved while the primary was still there.
     viewer, seconds = _watch(lab.client.base_url + original[ONE].url_path)
@@ -414,7 +425,7 @@ def _keeps_playing_from_backup(lab: Lab, original: dict[str, lineup.Entry]) -> t
     guide_ok = not guide or titles == {f"{ONE} Backup Programme"}
     return (
         same and seconds is not None and backup == 1 and guide_ok,
-        f"same_lineup={same} saved_url_media_after={seconds}s backup_opened={backup} exact_urls_kept={entries == original} "
+        f"same_lineup={same} saved_url_media_after={seconds}s backup_opened={backup} "
         f"guide={sorted(titles)} guide_required={guide} lineup={entries if not same else '(unchanged)'}",
     )
 
@@ -460,7 +471,7 @@ def primary_provider_deleted_then_restarted(ctx: Any, state: dict[str, Any]) -> 
     ):
         raise RuntimeError("M3Undle did not come back after the restart")
 
-    kept, same = lab.sources(ONE) == order, _same_channels(lineup.published(lab.client), state["original"])
+    kept, same = lab.sources(ONE) == order, lineup.published(lab.client) == state["original"]
     lab.reset()
     viewer, seconds = _watch(lab.url(ONE))
     first_choice = lab.opened("backup", "two-backup")
