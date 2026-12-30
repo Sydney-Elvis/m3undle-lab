@@ -2,6 +2,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from m3undle_lab import lineup
 
@@ -29,6 +30,28 @@ class LineupTests(unittest.TestCase):
             database.commit()
             self.assertTrue(lineup.has_multi_source(Path(temp)))
             database.close()
+
+    def test_capability_checks_skip_old_builds_but_not_faults(self) -> None:
+        client = mock.Mock(profile_id="profile")
+        for status, supported in ((200, True), (404, False), (405, False)):
+            client.get.return_value = (status, None)
+            self.assertIs(supported, lineup.has_backup_sources(client))
+        for status, supported in ((400, True), (404, False), (405, False)):
+            client._request.return_value = (status, None)
+            self.assertIs(supported, lineup.has_provider_order(client))
+
+        for status in (0, 401, 500):
+            client.get.return_value = client._request.return_value = (status, None)
+            with self.assertRaises(RuntimeError):
+                lineup.has_backup_sources(client)
+            with self.assertRaises(RuntimeError):
+                lineup.has_provider_order(client)
+
+    def test_wait_published_reports_whether_the_lineup_came(self) -> None:
+        with mock.patch.object(lineup, "published", side_effect=[{}, {"One": 1}]), mock.patch.object(lineup.time, "sleep"):
+            self.assertEqual((True, {"One": 1}), lineup.wait_published(mock.Mock(), bool))
+        with mock.patch.object(lineup, "published", return_value={}):
+            self.assertEqual((False, {}), lineup.wait_published(mock.Mock(), bool, timeout_seconds=0.0))
 
 
 if __name__ == "__main__":

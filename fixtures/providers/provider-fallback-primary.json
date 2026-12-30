@@ -1,0 +1,32 @@
+{
+  "provider_name": "provider-fallback-primary",
+  "max_streams": 10,
+  "defaults": {
+    "content_type": "video/MP2T",
+    "payload_mode": "file",
+    "payload_file": "fixtures/media/clean-relay-loop-long.ts",
+    "payload_chunk_bytes": 1316,
+    "chunk_count": 12000,
+    "chunk_interval_ms": 5,
+    "startup_delay_ms": 0,
+    "failure_mode": "none"
+  },
+  "channels": {
+    "one": {
+      "display_name": "Fallback One",
+      "group_title": "Fallback-News",
+      "tvg_id": "one.primary"
+    },
+    "two": {
+      "display_name": "Fallback Two",
+      "group_title": "Fallback-Sports",
+      "tvg_id": "two.primary"
+    },
+    "empty": {
+      "display_name": "Fallback Empty",
+      "group_title": "Fallback-Sports",
+      "tvg_id": "empty.primary",
+      "chunk_count": 0
+    }
+  }
+}

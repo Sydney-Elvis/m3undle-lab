@@ -29,10 +29,12 @@ Or as a context manager:
 
 from __future__ import annotations
 
+import platform
 import sys
 from pathlib import Path
 
 from agent import common as lab_common
+from agent.container import get_docker_gateway
 from agent.simulators.base import ExternalSimulator
 
 ENGINE_ENV_VAR = "M3UNDLE_SIMULATOR_ENGINE_DIR"
@@ -108,3 +110,18 @@ class SimulatorInstance(ExternalSimulator):
         if self.max_streams is not None:
             args += ["--max-streams", str(self.max_streams)]
         return args
+
+
+def start_reachable(fixture: str | Path, port: int, *, suite: str) -> SimulatorInstance:
+    """Start a healthy simulator at an address the M3Undle container can reach."""
+    if platform.system() == "Darwin":
+        bind, host = "0.0.0.0", f"http://host.docker.internal:{port}"
+    else:
+        gateway = get_docker_gateway("m3undle-lab_media")
+        bind, host = ("0.0.0.0", f"http://{gateway}:{port}") if gateway else ("127.0.0.1", None)
+    simulator = SimulatorInstance(fixture=fixture, port=port, bind=bind, public_host=host, suite=suite)
+    simulator.start()
+    if not simulator.wait_healthy():
+        simulator.stop()
+        raise RuntimeError(f"Provider simulator on port {port} did not become healthy")
+    return simulator

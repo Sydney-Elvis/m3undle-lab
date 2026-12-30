@@ -173,8 +173,12 @@ fixture is in use.
 
 ## Multiple sources
 
-`multi-source` checks combined lineups with two provider simulators on one profile. It skips, without failing, on
-builds that predate multiple sources.
+`multi-source` checks combined lineups with two provider simulators on one profile. `source-fallback` assigns backup
+sources and checks which provider serves each viewer: when the primary fails, hangs, drops the connection, sends no media or
+is at its stream limit, over TS and generated HLS, with several viewers, and after the primary provider is disabled or
+deleted. It restarts the M3Undle container once.
+
+Both ask the running build what it supports, so older builds skip, without failing, whatever they predate.
 
 ## Notifications suite (optional)
 

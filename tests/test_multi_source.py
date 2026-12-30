@@ -1,24 +1,22 @@
 """Lab suite for combined lineups and stored stream keys.
 
 Two provider simulators on one profile. Builds older than the multi-source
-schema skip every case. Playback fallback is not covered: it needs a way to
-assign a backup, which M3Undle does not offer yet.
+schema skip every case, and cases for behaviour added later skip on builds
+without it. Backup sources are covered by the source-fallback suite.
 """
 
 from __future__ import annotations
 
-import platform
 import time
 import urllib.request
 from pathlib import Path
 from typing import Any
 
-from agent.container import get_docker_gateway
 from agent.suites import suite
 
 from m3undle_lab import lineup
 from m3undle_lab.api import M3UndleClient
-from m3undle_lab.simulator import SimulatorInstance
+from m3undle_lab.simulator import start_reachable
 
 SUITE = suite("multi-source", group="core", order=160)
 
@@ -28,20 +26,6 @@ PORT_A_MOVED = 19032
 _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "providers"
 FIXTURE_A = _FIXTURES / "provider-a.json"
 FIXTURE_B = _FIXTURES / "provider-b.json"
-
-
-def _simulator(fixture: Path, port: int) -> SimulatorInstance:
-    if platform.system() == "Darwin":
-        bind, host = "0.0.0.0", f"http://host.docker.internal:{port}"
-    else:
-        gateway = get_docker_gateway("m3undle-lab_media")
-        bind, host = ("0.0.0.0", f"http://{gateway}:{port}") if gateway else ("127.0.0.1", None)
-    simulator = SimulatorInstance(fixture=fixture, port=port, bind=bind, public_host=host, suite="multi-source")
-    simulator.start()
-    if not simulator.wait_healthy():
-        simulator.stop()
-        raise RuntimeError(f"Provider simulator on port {port} did not become healthy")
-    return simulator
 
 
 def _ready(ctx: Any, state: dict[str, Any], test_id: str, *required: str) -> bool:
@@ -73,8 +57,8 @@ def setup(base_url: str) -> dict[str, Any]:
             state["reason"] = "This M3Undle build does not support multiple sources"
             return {"state": state}
 
-        state["simulators"]["a"] = _simulator(FIXTURE_A, PORT_A)
-        state["simulators"]["b"] = _simulator(FIXTURE_B, PORT_B)
+        state["simulators"]["a"] = start_reachable(FIXTURE_A, PORT_A, suite=SUITE.name)
+        state["simulators"]["b"] = start_reachable(FIXTURE_B, PORT_B, suite=SUITE.name)
         client = M3UndleClient(base_url)
         state["client"] = client
         state["name_a"] = f"multi-a-{int(time.time())}"
@@ -98,7 +82,7 @@ def address_change_keeps_stream_urls(ctx: Any, state: dict[str, Any]) -> None:
     client: M3UndleClient = state["client"]
     try:
         before = lineup.published(client)
-        state["simulators"]["moved"] = _simulator(FIXTURE_A, PORT_A_MOVED)
+        state["simulators"]["moved"] = start_reachable(FIXTURE_A, PORT_A_MOVED, suite=SUITE.name)
         client.upsert_provider(name=state["name_a"], playlist_url=state["simulators"]["moved"].playlist_url)
         lineup.refresh(client)
         # Only the new address answers from here on, so media proves the move was published.
@@ -168,7 +152,48 @@ def failed_refresh_keeps_that_providers_channels(ctx: Any, state: dict[str, Any]
         ctx.fail("MSR-03", str(exc))
     finally:
         if "b" not in state["simulators"]:
-            state["simulators"]["b"] = _simulator(FIXTURE_B, PORT_B)
+            state["simulators"]["b"] = start_reachable(FIXTURE_B, PORT_B, suite=SUITE.name)
+
+
+@SUITE.case("MSR-05")
+def provider_order_moves_numbers_but_not_streams(ctx: Any, state: dict[str, Any]) -> None:
+    """Putting the second provider first renumbers after a build, and undoing it restores the lineup."""
+    if not _ready(ctx, state, "MSR-05", "combined"):
+        return
+    client: M3UndleClient = state["client"]
+    combined: dict[str, lineup.Entry] = state["combined"]
+    if not lineup.has_provider_order(client):
+        ctx.skip("MSR-05", "This M3Undle build cannot reorder a profile's providers")
+        return
+
+    path = f"/api/v1/profiles/{client.profile_id}/provider-order"
+    order = [str(client.provider_id), state["provider_b"]]
+    try:
+        status, body = client._request("PUT", path, body={"providerIds": order[::-1]})
+        if status != 204:
+            raise RuntimeError(f"Reordering returned {status}: {body}")
+        saved_only = lineup.published(client)
+        lineup.build(client)
+        swapped = lineup.published(client)
+    finally:
+        client._request("PUT", path, body={"providerIds": order})
+        lineup.build(client)
+    restored = lineup.published(client)
+
+    def identity(entries: dict[str, lineup.Entry]) -> dict[str, tuple[str, str]]:
+        return {name: (entry.url_path, entry.guide_id) for name, entry in entries.items()}
+
+    def lowest(entries: dict[str, lineup.Entry]) -> int:
+        return min(int(entry.number) for entry in entries.values())
+
+    passed = (
+        saved_only == combined
+        and identity(swapped) == identity(combined)
+        and lowest(_from(combined, "A")) < lowest(_from(combined, "B"))
+        and lowest(_from(swapped, "B")) < lowest(_from(swapped, "A"))
+        and restored == combined
+    )
+    ctx.record("MSR-05", passed, f"saved_only={saved_only == combined} swapped={swapped} restored={restored == combined}")
 
 
 @SUITE.case("MSR-04")
@@ -183,8 +208,11 @@ def disable_and_delete_remove_only_that_provider(ctx: Any, state: dict[str, Any]
         path = f"/api/v1/providers/{state['provider_b']}/enabled"
         client._request("PATCH", path, body={"enabled": False}, ok_statuses=(200, 204))
         client.wait_snapshot_idle(timeout_seconds=60.0)
-        # Recorded, not asserted: whether the change publishes without being asked to.
-        rebuilt_itself = lineup.published(client) == first
+        # Builds that can assign backups also publish this change without being asked to.
+        must_rebuild = lineup.has_backup_sources(client)
+        rebuilt_itself, _ = lineup.wait_published(
+            client, lambda entries: entries == first, timeout_seconds=60.0 if must_rebuild else 0.0,
+        )
         lineup.build(client)
         disabled = lineup.published(client)
 
@@ -196,10 +224,13 @@ def disable_and_delete_remove_only_that_provider(ctx: Any, state: dict[str, Any]
         lineup.build(client)
         deleted = lineup.published(client)
 
-        passed = disabled == first and enabled == combined and deleted_ok and deleted == first
+        passed = (
+            disabled == first and enabled == combined and deleted_ok and deleted == first
+            and (rebuilt_itself or not must_rebuild)
+        )
         ctx.record(
             "MSR-04", passed,
-            f"published_without_build={rebuilt_itself} disabled={disabled} enabled={enabled} deleted={deleted}",
+            f"published_without_build={rebuilt_itself} required={must_rebuild} disabled={disabled} enabled={enabled} deleted={deleted}",
         )
     except Exception as exc:
         ctx.fail("MSR-04", str(exc))

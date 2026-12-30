@@ -1,0 +1,68 @@
+{
+  "provider_name": "provider-fallback-backup",
+  "max_streams": 10,
+  "defaults": {
+    "content_type": "video/MP2T",
+    "payload_mode": "file",
+    "payload_file": "fixtures/media/clean-relay-loop-long.ts",
+    "payload_chunk_bytes": 1316,
+    "chunk_count": 12000,
+    "chunk_interval_ms": 5,
+    "startup_delay_ms": 0,
+    "failure_mode": "none"
+  },
+  "channels": {
+    "one-backup": {
+      "display_name": "Fallback One Backup",
+      "group_title": "Fallback-Backups",
+      "tvg_id": "one.backup"
+    },
+    "two-backup": {
+      "display_name": "Fallback Two Backup",
+      "group_title": "Fallback-Backups",
+      "tvg_id": "two.backup"
+    },
+    "empty-backup": {
+      "display_name": "Fallback Empty Backup",
+      "group_title": "Fallback-Backups",
+      "tvg_id": "empty.backup"
+    }
+  },
+  "epg": {
+    "path": "/epg/guide.xml",
+    "channels": [
+      {
+        "id": "one.backup",
+        "name": "Fallback One Backup"
+      },
+      {
+        "id": "two.backup",
+        "name": "Fallback Two Backup"
+      },
+      {
+        "id": "empty.backup",
+        "name": "Fallback Empty Backup"
+      }
+    ],
+    "programmes": [
+      {
+        "channel": "one.backup",
+        "start": "20350411000000 +0000",
+        "stop": "20350411010000 +0000",
+        "title": "Fallback One Backup Programme"
+      },
+      {
+        "channel": "two.backup",
+        "start": "20350411000000 +0000",
+        "stop": "20350411010000 +0000",
+        "title": "Fallback Two Backup Programme"
+      },
+      {
+        "channel": "empty.backup",
+        "start": "20350411000000 +0000",
+        "stop": "20350411010000 +0000",
+        "title": "Fallback Empty Backup Programme"
+      }
+    ]
+  }
+}
