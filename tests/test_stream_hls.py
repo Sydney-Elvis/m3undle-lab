@@ -23,6 +23,7 @@ from urllib.parse import urljoin, urlparse
 from agent.container import get_docker_gateway
 from agent.suites import suite
 
+from m3undle_lab import access
 from m3undle_lab.api import M3UndleClient
 from m3undle_lab.simulator import SimulatorInstance
 
@@ -130,16 +131,11 @@ def _resolve_compat_manifest_url(stream_urls: list[str]) -> tuple[str | None, st
 
 
 def _enable_auth(client: M3UndleClient) -> bool:
-    status, _ = client._request(
-        "PUT", "/api/v1/settings/endpoint-security",
-        body={"enabled": True, "username": XTREAM_USER, "password": XTREAM_PASS},
-    )
-    return status in (200, 204)
+    return access.require_login(client, XTREAM_USER, XTREAM_PASS)
 
 
 def _disable_auth(client: M3UndleClient) -> bool:
-    status, _ = client._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": False})
-    return status in (200, 204)
+    return access.allow_without_login(client)
 
 
 def _get_xtream_stream_id(base: str) -> str | None:

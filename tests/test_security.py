@@ -9,6 +9,7 @@ from typing import Any
 from agent.container import get_docker_gateway
 from agent.suites import suite
 
+from m3undle_lab import access
 from m3undle_lab.api import M3UndleClient
 from m3undle_lab.simulator import SimulatorInstance
 
@@ -32,17 +33,11 @@ def _simulator_address() -> tuple[str, str | None]:
 
 
 def _disable_auth(client: M3UndleClient) -> bool:
-    status, _ = client._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": False})
-    return status in (200, 204)
+    return access.allow_without_login(client)
 
 
 def _enable_auth(client: M3UndleClient) -> bool:
-    status, _ = client._request(
-        "PUT",
-        "/api/v1/settings/endpoint-security",
-        body={"enabled": True, "username": TEST_USER, "password": TEST_PASSWORD},
-    )
-    return status in (200, 204)
+    return access.require_login(client, TEST_USER, TEST_PASSWORD)
 
 
 @SUITE.setup

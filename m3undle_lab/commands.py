@@ -16,6 +16,7 @@ from agent.status import BaseStatus
 from agent.suites import Suite, discover_suites, run_suites, select_suites
 from agent.reporting.suites import write_suite_run_summary
 
+from . import access
 from .analysis import M3UndleAnalysis
 from .database import M3UndleDatabase
 from .saved_state import SavedState
@@ -74,6 +75,9 @@ def _print_connection_info() -> None:
     lab_common.print_connection_info(
         [lab_common.ConnectionInfo("M3Undle", port, scheme=parsed.scheme or "http", path=parsed.path)]
     )
+    if access.starts_locked(_base_url()):
+        print(f"Sign in as {access.admin_login()[0]}. The password is {access.ADMIN_PASSWORD_ENV} in lab.env, or the "
+              "lab default in docker-config/docker-compose.yaml.", flush=True)
 
 
 def _repo_url() -> str:
@@ -354,6 +358,7 @@ def _deploy_and_run_suites(args: argparse.Namespace, selected: list[Suite], star
         # --no-deploy, or no target given at all -- both mean "rerun without
         # rebuilding": reuse whatever image is currently tagged as deployed.
         _host_compose_up()
+    access.open_access(_base_url())
 
     metadata = lab_common.get_deployment_metadata()
     run_id = lab_common.results_run_id("suites", timestamp=started_at.strftime("%Y%m%dT%H%M%S%fZ"))

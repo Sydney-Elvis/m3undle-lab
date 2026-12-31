@@ -38,6 +38,7 @@ from agent import common as lab_common
 from agent.container import get_docker_gateway, wait_up
 from agent.suites import suite
 
+from m3undle_lab import access
 from m3undle_lab.hls_probe import probe_generated_hls
 from m3undle_lab.api import M3UndleClient
 from m3undle_lab.commands import CONTAINER_NAME, HOST_OVERRIDE
@@ -191,13 +192,11 @@ def _probe_xtream_stream(url: str, user_agent: str, read_bytes: int = TS_FRAMING
 
 
 def _enable_auth(client: M3UndleClient, username: str = XTREAM_USER, password: str = XTREAM_PASS) -> bool:
-    status, _ = client._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": True, "username": username, "password": password})
-    return status in (200, 204)
+    return access.require_login(client, username, password)
 
 
 def _disable_auth(client: M3UndleClient) -> bool:
-    status, _ = client._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": False})
-    return status in (200, 204)
+    return access.allow_without_login(client)
 
 
 # ---------------------------------------------------------------------------
@@ -515,7 +514,7 @@ def setup(base_url: str) -> dict[str, object]:
     finally:
         try:
             if client:
-                M3UndleClient(base)._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": False})
+                access.allow_without_login(M3UndleClient(base))
                 client.clear_existing_providers()
         except Exception:
             pass

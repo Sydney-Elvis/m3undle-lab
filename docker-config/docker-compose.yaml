@@ -10,8 +10,12 @@ services:
       M3UNDLE_ENCRYPTION_KEY: ${M3UNDLE_ENCRYPTION_KEY:-}
       M3UNDLE_ENCRYPTION_KEYS: ${M3UNDLE_ENCRYPTION_KEYS:-}
       M3UNDLE_AUTH_ENABLED: ${M3UNDLE_AUTH_ENABLED:-}
-      M3UNDLE_ADMIN_USER: ${M3UNDLE_ADMIN_USER:-}
-      M3UNDLE_ADMIN_PASSWORD: ${M3UNDLE_ADMIN_PASSWORD:-}
+      # Creates the administrator on an empty database. Lab-only; set both in lab.env to use your own. An empty
+      # value (not the default) leaves M3Undle without one, which the first-run suite needs.
+      M3UNDLE_ADMIN_USER: ${M3UNDLE_ADMIN_USER-labadmin}
+      M3UNDLE_ADMIN_PASSWORD: ${M3UNDLE_ADMIN_PASSWORD-Lab-AuthGate-1!}
+      # Off unless the playback-port suite sets it.
+      M3UNDLE_PLAYBACK_PORT: ${M3UNDLE_PLAYBACK_PORT:-}
       M3UNDLE_CONFIG_DIR: /config
       M3UNDLE_M3U_DIR: /m3u_data
       M3UNDLE_HDHR_ENABLED: "true"

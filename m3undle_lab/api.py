@@ -49,13 +49,15 @@ def backup_api_capability(status: int, body: object) -> tuple[str, str]:
 class HoldOpenStream:
     """Open a stream in the background and keep it attached for a short window."""
 
-    def __init__(self, url: str, hold_seconds: float = 20.0, chunk_size: int = 8192) -> None:
+    def __init__(self, url: str, hold_seconds: float = 20.0, chunk_size: int = 8192, *, record: bool = False) -> None:
         self.url = url
         self.hold_seconds = hold_seconds
         self.chunk_size = chunk_size
         self.status: int | None = None
         self.error: str | None = None
         self.bytes_read = 0
+        #: Everything received, when `record` is set.
+        self.recording: bytearray | None = bytearray() if record else None
         self.finished = False
         self.finish_reason: str | None = None
         self._stop = Event()
@@ -78,6 +80,8 @@ class HoldOpenStream:
                             self.finish_reason = "eof"
                             return
                         self.bytes_read += len(chunk)
+                        if self.recording is not None:
+                            self.recording += chunk
 
                     self.finish_reason = "stopped" if self._stop.is_set() else "timeout"
             except urllib.error.HTTPError as exc:

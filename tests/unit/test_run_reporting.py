@@ -28,6 +28,7 @@ def run_environment(monkeypatch, tmp_path):
     monkeypatch.setattr(commands, "_describe_run_plan", lambda _: SimpleNamespace(confirm=lambda **_: True))
     monkeypatch.setattr(commands, "_host_compose_up", lambda: None)
     monkeypatch.setattr(commands, "_stop_stack", lambda: None)
+    monkeypatch.setattr(commands.access, "open_access", lambda _: None)
     data = tmp_path / "runtime" / "data"
     data.mkdir(parents=True)
     with contextlib.closing(sqlite3.connect(data / "m3undle.db")) as conn:

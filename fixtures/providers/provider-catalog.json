@@ -1,0 +1,164 @@
+{
+  "provider_name": "provider-catalog",
+  "max_streams": 4,
+  "defaults": {
+    "content_type": "video/MP2T",
+    "payload_mode": "file",
+    "payload_file": "fixtures/media/clean-relay-loop-long.ts",
+    "payload_chunk_bytes": 1316,
+    "chunk_count": 4000,
+    "chunk_interval_ms": 5,
+    "startup_delay_ms": 0,
+    "failure_mode": "none"
+  },
+  "channels": {
+    "catalog-news": {
+      "display_name": "Catalog News",
+      "group_title": "Catalog-News",
+      "tvg_id": "catalog.news"
+    },
+    "catalog-sports-1": {
+      "display_name": "Catalog Sports One",
+      "group_title": "Catalog-Sports",
+      "tvg_id": "catalog.sports1"
+    },
+    "catalog-sports-2": {
+      "display_name": "Catalog Sports Two",
+      "group_title": "Catalog-Sports",
+      "tvg_id": "catalog.sports2"
+    }
+  },
+  "xtream": {
+    "username": "cataloguser",
+    "password": "catalogpass",
+    "categories": [
+      {
+        "category_id": "10",
+        "category_name": "Catalog-News",
+        "parent_id": 0
+      },
+      {
+        "category_id": "11",
+        "category_name": "Catalog-Sports",
+        "parent_id": 0
+      }
+    ],
+    "stream_ids": {
+      "catalog-news": 21001,
+      "catalog-sports-1": 21002,
+      "catalog-sports-2": 21003
+    },
+    "vod_categories": [
+      {
+        "category_id": "20",
+        "category_name": "Lab Family Movies",
+        "parent_id": 0
+      },
+      {
+        "category_id": "21",
+        "category_name": "Lab Late Movies",
+        "parent_id": 0
+      }
+    ],
+    "vod_streams": [
+      {
+        "stream_id": 30001,
+        "name": "Lab Family Movie",
+        "stream_type": "movie",
+        "category_id": "20",
+        "container_extension": "mkv",
+        "added": "0",
+        "direct_source": ""
+      },
+      {
+        "stream_id": 30002,
+        "name": "Lab Late Movie",
+        "stream_type": "movie",
+        "category_id": "21",
+        "container_extension": "mkv",
+        "added": "0",
+        "direct_source": ""
+      }
+    ],
+    "series_categories": [
+      {
+        "category_id": "30",
+        "category_name": "Lab Kids Series",
+        "parent_id": 0
+      },
+      {
+        "category_id": "31",
+        "category_name": "Lab Crime Series",
+        "parent_id": 0
+      }
+    ],
+    "series": [
+      {
+        "series_id": 40001,
+        "name": "Lab Kids Show",
+        "category_id": "30",
+        "last_modified": "1783900800",
+        "cover": "",
+        "plot": ""
+      },
+      {
+        "series_id": 40002,
+        "name": "Lab Crime Show",
+        "category_id": "31",
+        "last_modified": "1783900800",
+        "cover": "",
+        "plot": ""
+      }
+    ],
+    "series_info": {
+      "40001": {
+        "info": {
+          "name": "Lab Kids Show",
+          "category_id": "30"
+        },
+        "seasons": [
+          {
+            "season_number": 1,
+            "name": "Season 1"
+          }
+        ],
+        "episodes": {
+          "1": [
+            {
+              "id": 50001,
+              "episode_num": 1,
+              "season": 1,
+              "title": "Lab Kids Show S01E01",
+              "container_extension": "mkv",
+              "info": {}
+            }
+          ]
+        }
+      },
+      "40002": {
+        "info": {
+          "name": "Lab Crime Show",
+          "category_id": "31"
+        },
+        "seasons": [
+          {
+            "season_number": 1,
+            "name": "Season 1"
+          }
+        ],
+        "episodes": {
+          "1": [
+            {
+              "id": 50002,
+              "episode_num": 1,
+              "season": 1,
+              "title": "Lab Crime Show S01E01",
+              "container_extension": "mkv",
+              "info": {}
+            }
+          ]
+        }
+      }
+    }
+  }
+}

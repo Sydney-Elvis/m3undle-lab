@@ -15,7 +15,8 @@
     "one": {
       "display_name": "Fallback One",
       "group_title": "Fallback-News",
-      "tvg_id": "one.primary"
+      "tvg_id": "one.primary",
+      "failure_after_chunks": 600
     },
     "two": {
       "display_name": "Fallback Two",
@@ -27,6 +28,12 @@
       "group_title": "Fallback-Sports",
       "tvg_id": "empty.primary",
       "chunk_count": 0
+    },
+    "codec": {
+      "display_name": "Fallback Codec",
+      "group_title": "Fallback-Sports",
+      "tvg_id": "codec.primary",
+      "failure_after_chunks": 600
     }
   }
 }

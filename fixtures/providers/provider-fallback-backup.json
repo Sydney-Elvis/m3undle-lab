@@ -26,6 +26,12 @@
       "display_name": "Fallback Empty Backup",
       "group_title": "Fallback-Backups",
       "tvg_id": "empty.backup"
+    },
+    "codec-backup": {
+      "display_name": "Fallback Codec Backup",
+      "group_title": "Fallback-Backups",
+      "tvg_id": "codec.backup",
+      "payload_file": "fixtures/media/playback-live.ts"
     }
   },
   "epg": {

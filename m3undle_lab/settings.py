@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import mimetypes
 import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
 
 from agent import common as lab_common
 from agent.settings.plugin import SettingsCapability, SettingsPlugin
+
+from . import access
 
 
 class M3UndleSettings(SettingsPlugin):
@@ -82,12 +83,11 @@ def _request(path: str, *, method: str, data: bytes | None = None, headers: dict
 
 
 def _request_bytes(path: str, *, method: str = "GET", data: bytes | None = None, headers: dict[str, str] | None = None) -> tuple[int, bytes]:
-    request = urllib.request.Request(f"{_base_url().rstrip('/')}{path}", data=data, headers=headers or {}, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return response.status, response.read()
-    except urllib.error.HTTPError as error:
-        return error.code, error.read()
+        status, body, _ = access.administrator(_base_url()).open(
+            path, method=method, data=data, headers=headers, timeout=60,
+        )
+        return status, body
     except urllib.error.URLError as error:
         return 0, str(error.reason).encode()
 

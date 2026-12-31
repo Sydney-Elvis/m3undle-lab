@@ -36,6 +36,7 @@ from agent import common as lab_common
 from agent.container import get_docker_gateway, wait_up
 from agent.suites import suite
 
+from m3undle_lab import access
 from m3undle_lab.api import HoldOpenStream, M3UndleClient
 from m3undle_lab.commands import CONTAINER_NAME, HOST_OVERRIDE
 from m3undle_lab.simulator import SimulatorInstance
@@ -158,11 +159,7 @@ def _ondemand_event_count(sim_local_url: str) -> int:
 
 
 def _enable_auth(client: M3UndleClient) -> bool:
-    status, _ = client._request(
-        "PUT", "/api/v1/settings/endpoint-security",
-        body={"enabled": True, "username": CLIENT_USER, "password": CLIENT_PASS},
-    )
-    return status in (200, 204)
+    return access.require_login(client, CLIENT_USER, CLIENT_PASS)
 
 
 def _simulator_address() -> tuple[str, str | None]:
@@ -622,7 +619,7 @@ def teardown(state: dict[str, object]) -> None:
     client = state.get("client")
     if isinstance(client, M3UndleClient):
         try:
-            client._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": False})
+            access.allow_without_login(client)
             client.clear_existing_providers()
         except Exception:
             pass

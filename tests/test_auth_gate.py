@@ -77,7 +77,10 @@ def _restore(base_url: str, state: dict[str, object]) -> tuple[bool, str]:
 
 @SUITE.setup
 def setup(base_url: str) -> dict[str, object]:
-    _request(base_url, "/api/v1/settings/endpoint-security", method="PUT", body={"enabled": False})
+    _request(
+        base_url, "/api/v1/settings/endpoint-security", method="PUT",
+        body={"enabled": False, "confirmWithoutLogins": True},
+    )
     return {"state": {}}
 
 
@@ -116,7 +119,8 @@ def auth_03(ctx, base_url: str, state: dict[str, object]) -> None:
 @SUITE.case("AUTH-04")
 def auth_04(ctx, base_url: str, state: dict[str, object]) -> None:
     if _gate_ready(ctx, state, "AUTH-04"):
-        status, _ = _request(base_url, "/api/v1/settings/endpoint-security", method="PUT", body={"enabled": False})
+        status, _ = _request(base_url, "/api/v1/settings/endpoint-security", method="PUT",
+                             body={"enabled": False, "confirmWithoutLogins": True})
         ctx.record("AUTH-04", status in API_REJECT, f"expected {API_REJECT}, got {status}")
 
 

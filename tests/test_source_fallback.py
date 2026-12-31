@@ -1,4 +1,4 @@
-"""Lab suite for backup sources: a channel that keeps playing when its own source does not start.
+"""Lab suite for backup sources: a channel that plays when its own source does not start, or stops while watched.
 
 Two provider simulators on one profile. Only the primary's channels are
 published; the backup provider's are assigned to them. Which provider served a
@@ -21,7 +21,7 @@ from urllib.parse import urljoin
 from agent.container import container_started_at, wait_for_restart, wait_up
 from agent.suites import suite
 
-from m3undle_lab import lineup
+from m3undle_lab import access, lineup
 from m3undle_lab.api import HoldOpenStream, M3UndleClient
 from m3undle_lab.commands import CONTAINER_NAME
 from m3undle_lab.simulator import SimulatorInstance, start_reachable
@@ -35,9 +35,9 @@ _FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "providers"
 FIXTURE_PRIMARY = _FIXTURES / "provider-fallback-primary.json"
 FIXTURE_BACKUP = _FIXTURES / "provider-fallback-backup.json"
 
-ONE, TWO, EMPTY = "Fallback One", "Fallback Two", "Fallback Empty"
-PRIMARY_CHANNEL = {ONE: "one", TWO: "two", EMPTY: "empty"}
-BACKUP_CHANNEL = {ONE: "one-backup", TWO: "two-backup", EMPTY: "empty-backup"}
+ONE, TWO, EMPTY, CODEC = "Fallback One", "Fallback Two", "Fallback Empty", "Fallback Codec"
+PRIMARY_CHANNEL = {ONE: "one", TWO: "two", EMPTY: "empty", CODEC: "codec"}
+BACKUP_CHANNEL = {ONE: "one-backup", TWO: "two-backup", EMPTY: "empty-backup", CODEC: "codec-backup"}
 
 # M3Undle allows 12 seconds in all. The margin is for a busy lab host.
 START_BUDGET_SECONDS = 15.0
@@ -45,6 +45,13 @@ START_BUDGET_SECONDS = 15.0
 REAL_TIME_INTERVAL_MS = 11
 # Longer than the 5 seconds one source gets, short enough not to hold up the next case.
 HANG_MS = 9000
+# Until the backup is opened: about 3 seconds of normal play, 8 until M3Undle gives up on a silent source, and a margin.
+SWITCH_BUDGET_SECONDS = 14.0
+# A channel that failed recently goes through FFmpeg, which reconnects by itself first. M3Undle waits 12 seconds then.
+FFMPEG_SWITCH_BUDGET_SECONDS = 18.0
+# More than M3Undle can still have buffered from the source that stopped. Much more would reach the end of the clip, which
+# starts over, and M3Undle holds back what a viewer has already seen.
+MEDIA_AFTER_SWITCH = 1_000_000
 
 
 class Lab:
@@ -106,6 +113,24 @@ class Lab:
 
     def backup_id(self, name: str) -> str:
         return str(self.candidates[f"{name} Backup"]["providerChannelId"])
+
+    def forget_failures(self, name: str) -> None:
+        """M3Undle sends a channel that failed recently through FFmpeg. This makes it start directly again."""
+        path = f"/debug/stream-health/events/{self.client.provider_id}/{self.sources(name)[0]}"
+        status, body = self.client.delete(path)
+        if status not in (200, 204, 404):
+            raise RuntimeError(f"Clearing the failures of {name} returned {status}: {body}")
+
+    def make_flaky(self, name: str) -> None:
+        """Let the primary fail often enough that M3Undle stops trusting the channel."""
+        for _ in range(3):
+            self.reset()
+            self.fail_with("primary", PRIMARY_CHANNEL[name], failure_mode="http_error", failure_status_code=503)
+            viewer, _ = _watch(self.url(name))
+            viewer.stop()
+
+    def relay_modes(self) -> set[str]:
+        return {str(session.get("relayMode")) for session in self.client.get_active_sessions()}
 
     def set_primary_enabled(self, enabled: bool) -> None:
         status, body = self.client._request(
@@ -172,6 +197,7 @@ def setup(base_url: str) -> dict[str, Any]:
             lab.simulators[which] = start_reachable(fixture, port, suite=SUITE.name)
 
         # One stream at a time, so the capacity case needs only one other viewer.
+        state["while_watching"] = access.starts_locked(base_url)
         stamp = int(time.time())
         if not client.setup(
             playlist_url=lab.simulators["primary"].playlist_url, provider_name=f"fallback-primary-{stamp}",
@@ -358,6 +384,25 @@ def every_source_down(ctx: Any, state: dict[str, Any]) -> None:
                f"status={status} retry_after={retry_after!r} after={seconds}s tried={tried} closed={closed} sessions={sessions}")
 
 
+def _hls_segments(manifest_url: str, *, beyond: set[str] = frozenset(), timeout_seconds: float = 40.0) -> tuple[list[str], str]:
+    """Poll a generated HLS manifest, as a player does, until it lists a segment that is not in `beyond`."""
+    error = ""
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        try:
+            with urllib.request.urlopen(manifest_url, timeout=30.0) as response:
+                text = response.read().decode("utf-8", errors="replace")
+            segments = [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
+            if set(segments) - beyond:
+                return segments, error
+            if "#EXT-X-ENDLIST" in text:
+                return [], "the playlist ended"
+        except OSError as exc:
+            error = str(exc)
+        time.sleep(1.0)
+    return [], error
+
+
 @SUITE.case("SRC-10")
 def generated_hls_falls_back(ctx: Any, state: dict[str, Any]) -> None:
     if not _ready(ctx, state, "SRC-10", "assigned"):
@@ -368,18 +413,7 @@ def generated_hls_falls_back(ctx: Any, state: dict[str, Any]) -> None:
     key = lineup.published(lab.client)[ONE].url_path.split("/")[2]
     manifest_url = f"{lab.client.base_url}/hls/{key}/index.m3u8"
 
-    segments: list[str] = []
-    error = ""
-    deadline = time.monotonic() + 40.0
-    while not segments and time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(manifest_url, timeout=30.0) as response:
-                text = response.read().decode("utf-8", errors="replace")
-            segments = [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
-        except OSError as exc:
-            error = str(exc)
-        if not segments:
-            time.sleep(1.0)
+    segments, error = _hls_segments(manifest_url)
     first_byte = b""
     if segments:
         with urllib.request.urlopen(urljoin(manifest_url, segments[0]), timeout=15.0) as response:
@@ -395,12 +429,7 @@ def recovered_primary_sending_in_real_time(ctx: Any, state: dict[str, Any]) -> N
     if not _ready(ctx, state, "SRC-13", "assigned"):
         return
     lab: Lab = state["lab"]
-    for _ in range(3):
-        lab.reset()
-        lab.fail_with("primary", "two", failure_mode="http_error", failure_status_code=503)
-        viewer, _ = _watch(lab.url(TWO))
-        viewer.stop()
-
+    lab.make_flaky(TWO)
     lab.reset()
     lab.fail_with("primary", "two", chunk_interval_ms=REAL_TIME_INTERVAL_MS)
     viewer, seconds = _watch(lab.url(TWO))
@@ -409,6 +438,205 @@ def recovered_primary_sending_in_real_time(ctx: Any, state: dict[str, Any]) -> N
     viewer.stop()
     ctx.record("SRC-13", seconds is not None and primary == 1 and backup == 0 and relays == ["FfmpegCleanRemux"],
                f"media_after={seconds}s primary_opened={primary} backup_opened={backup} relays={relays}")
+
+
+def _ready_while_watching(ctx: Any, state: dict[str, Any], test_id: str) -> bool:
+    if state.get("ready") and not state["while_watching"]:
+        ctx.skip(test_id, "This M3Undle build does not switch to a backup while a channel is being watched")
+        return False
+    return _ready(ctx, state, test_id, "assigned")
+
+
+def _break_while_watching(
+    lab: Lab, name: str, *, stops: dict[str, Any], afterwards: dict[str, Any], viewers: int = 1,
+) -> list[HoldOpenStream]:
+    """Tune in, and let the primary stop as `stops` says after about 3 seconds of media.
+
+    `afterwards` is what the primary answers to every later connection.
+    """
+    lab.reset()
+    channel = PRIMARY_CHANNEL[name]
+    lab.fail_with("primary", channel, **stops)
+    watching = [HoldOpenStream(lab.url(name), hold_seconds=150.0, chunk_size=1316, record=True) for _ in range(viewers)]
+    for viewer in watching:
+        viewer.start()
+    if not _wait(lambda: all(viewer.bytes_read > 0 for viewer in watching), START_BUDGET_SECONDS):
+        raise RuntimeError(f"{name} did not start playing from the primary")
+    lab.fail_with("primary", channel, **afterwards)
+    return watching
+
+
+def _plays_on(viewers: list[HoldOpenStream], more_bytes: int = MEDIA_AFTER_SWITCH, timeout_seconds: float = 30.0) -> bool:
+    """True when every viewer gets that much more on the connection it already has."""
+    targets = [viewer.bytes_read + more_bytes for viewer in viewers]
+    _wait(
+        lambda: all(viewer.bytes_read >= target for viewer, target in zip(viewers, targets))
+        or any(viewer.finished for viewer in viewers),
+        timeout_seconds,
+    )
+    return all(viewer.bytes_read >= target for viewer, target in zip(viewers, targets))
+
+
+def _decode_problems(media: bytes) -> list[str]:
+    """What a player would trip over: timestamps that jump back, or more damage than the one frame cut off at the switch."""
+    whole_packets = bytes(media[: len(media) // 188 * 188])
+    result = subprocess.run(
+        ["docker", "exec", "-i", CONTAINER_NAME, "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "mpegts",
+         "-i", "pipe:0", "-map", "0:v:0", "-map", "0:a:0", "-f", "null", "-"],
+        input=whole_packets, capture_output=True, timeout=60, check=False,
+    )
+    lines = result.stderr.decode("utf-8", errors="replace").strip().splitlines()
+    jumps = [line for line in lines if "dts" in line.lower() or "timestamp" in line.lower()]
+    return jumps or (lines if len(lines) > 3 or result.returncode else [])
+
+
+def _switches(
+    ctx: Any, state: dict[str, Any], test_id: str, *, stops: dict[str, Any], afterwards: dict[str, Any], relay: str = "Direct",
+) -> None:
+    if not _ready_while_watching(ctx, state, test_id):
+        return
+    lab: Lab = state["lab"]
+    if relay == "Direct":
+        lab.forget_failures(ONE)
+        budget = SWITCH_BUDGET_SECONDS
+    else:
+        lab.make_flaky(ONE)
+        budget = FFMPEG_SWITCH_BUDGET_SECONDS
+    viewers = _break_while_watching(lab, ONE, stops=stops, afterwards=afterwards)
+    relays = lab.relay_modes()
+    started = time.monotonic()
+    switched = _wait(lambda: lab.opened("backup", "one-backup") > 0, budget)
+    seconds = round(time.monotonic() - started, 1)
+    playing = switched and _plays_on(viewers)
+    backup = lab.opened("backup", "one-backup")
+    viewers[0].stop()
+    problems = _decode_problems(viewers[0].recording or b"")
+    ctx.record(test_id, playing and backup == 1 and not problems and relays == {relay},
+               f"switched_after={seconds}s (with about 3s of normal play) playing={playing} backup_opened={backup} "
+               f"viewer={viewers[0].finish_reason} relay={relays} decode_problems={problems[:3] or 'none'}")
+
+
+@SUITE.case("SRC-14")
+def primary_ends_while_watching(ctx: Any, state: dict[str, Any]) -> None:
+    """The connection closes and the provider then answers 503. The viewer keeps the same connection."""
+    _switches(ctx, state, "SRC-14", stops={"failure_mode": "close_after_chunks"},
+              afterwards={"failure_mode": "http_error", "failure_status_code": 503})
+
+
+@SUITE.case("SRC-15")
+def primary_goes_silent_while_watching(ctx: Any, state: dict[str, Any]) -> None:
+    """The connection stays open without sending anything, and so does the next one."""
+    _switches(ctx, state, "SRC-15", stops={"failure_mode": "stall_after_chunks", "stall_seconds": 15},
+              afterwards={"startup_delay_ms": HANG_MS})
+
+
+@SUITE.case("SRC-16")
+def primary_unreachable_while_watching(ctx: Any, state: dict[str, Any]) -> None:
+    """Every later connection is reset, as when the provider's server goes down."""
+    _switches(ctx, state, "SRC-16", stops={"failure_mode": "close_after_chunks"},
+              afterwards={"failure_mode": "reset_before_headers"})
+
+
+@SUITE.case("SRC-21")
+def flaky_primary_ends_while_watching(ctx: Any, state: dict[str, Any]) -> None:
+    """A channel that failed before goes through FFmpeg, which first tries to reconnect by itself."""
+    _switches(ctx, state, "SRC-21", stops={"failure_mode": "close_after_chunks"},
+              afterwards={"failure_mode": "http_error", "failure_status_code": 503}, relay="FfmpegCleanRemux")
+
+
+@SUITE.case("SRC-17")
+def two_viewers_switch_together_and_stay(ctx: Any, state: dict[str, Any]) -> None:
+    """Both continue on one backup connection, and nobody is moved back when the primary recovers."""
+    if not _ready_while_watching(ctx, state, "SRC-17"):
+        return
+    lab: Lab = state["lab"]
+    lab.forget_failures(ONE)
+    viewers = _break_while_watching(lab, ONE, viewers=2, stops={"failure_mode": "close_after_chunks"},
+                                    afterwards={"failure_mode": "http_error", "failure_status_code": 503})
+    _wait(lambda: lab.opened("backup", "one-backup") > 0, SWITCH_BUDGET_SECONDS)
+    playing = _plays_on(viewers)
+    lab.fail_with("primary", "one")
+    tried_before = lab.opened("primary", "one")
+    time.sleep(4.0)
+    stayed = _plays_on(viewers, more_bytes=300_000)
+    tried_after, backup = lab.opened("primary", "one"), lab.opened("backup", "one-backup")
+    for viewer in viewers:
+        viewer.stop()
+    ctx.record("SRC-17", playing and stayed and backup == 1 and tried_after == tried_before,
+               f"playing={playing} still_playing={stayed} backup_opened={backup} primary_opened={tried_before}->{tried_after}")
+
+
+@SUITE.case("SRC-18")
+def every_source_down_while_watching(ctx: Any, state: dict[str, Any]) -> None:
+    """The viewer is kept, and plays on once a source works again."""
+    if not _ready_while_watching(ctx, state, "SRC-18"):
+        return
+    lab: Lab = state["lab"]
+    down = {"failure_mode": "http_error", "failure_status_code": 503}
+    lab.forget_failures(ONE)
+    viewers = _break_while_watching(lab, ONE, stops={"failure_mode": "close_after_chunks"}, afterwards=down)
+    lab.fail_with("backup", "one-backup", **down)
+    tried = _wait(lambda: lab.opened("backup", "one-backup") > 0, SWITCH_BUDGET_SECONDS)
+    time.sleep(12.0)
+    kept = not viewers[0].finished
+    lab.fail_with("backup", "one-backup")
+    playing = _plays_on(viewers, timeout_seconds=45.0)
+    viewers[0].stop()
+    ctx.record("SRC-18", tried and kept and playing,
+               f"backup_tried={tried} connection_kept={kept} plays_again={playing} viewer={viewers[0].finish_reason} "
+               f"opened={(lab.opened('primary', 'one'), lab.opened('backup', 'one-backup'))}")
+
+
+@SUITE.case("SRC-19")
+def generated_hls_switches_while_watching(ctx: Any, state: dict[str, Any]) -> None:
+    if not _ready_while_watching(ctx, state, "SRC-19"):
+        return
+    lab: Lab = state["lab"]
+    lab.forget_failures(ONE)
+    lab.reset()
+    lab.fail_with("primary", "one", failure_mode="close_after_chunks")
+    key = lineup.published(lab.client)[ONE].url_path.split("/")[2]
+    manifest_url = f"{lab.client.base_url}/hls/{key}/index.m3u8"
+    seen: set[str] = set(_hls_segments(manifest_url)[0])
+    lab.fail_with("primary", "one", failure_mode="http_error", failure_status_code=503)
+
+    deadline = time.monotonic() + SWITCH_BUDGET_SECONDS
+    while lab.opened("backup", "one-backup") == 0 and time.monotonic() < deadline:
+        seen |= set(_hls_segments(manifest_url, timeout_seconds=2.0)[0])
+    # The segment that was being written when the primary stopped can still appear, so wait for a few.
+    newer: set[str] = set()
+    error = ""
+    while seen and len(newer) < 3 and time.monotonic() < deadline + 40.0:
+        segments, error = _hls_segments(manifest_url, beyond=seen | newer, timeout_seconds=15.0)
+        if not segments:
+            break
+        newer |= set(segments) - seen
+    first_byte = b""
+    if newer and segments:
+        with urllib.request.urlopen(urljoin(manifest_url, segments[-1]), timeout=15.0) as response:
+            first_byte = response.read(1)
+    primary, backup = lab.opened("primary", "one"), lab.opened("backup", "one-backup")
+    ctx.record("SRC-19", bool(seen) and len(newer) >= 3 and first_byte == b"\x47" and backup == 1,
+               f"segments_before={len(seen)} segments_after={len(newer)} first_byte={first_byte!r} "
+               f"primary_opened={primary} backup_opened={backup} error={error}")
+
+
+@SUITE.case("SRC-20")
+def backup_with_other_codecs(ctx: Any, state: dict[str, Any]) -> None:
+    """A player can't change codecs mid-stream: its stream ends, and the reconnect gets the backup."""
+    if not _ready_while_watching(ctx, state, "SRC-20"):
+        return
+    lab: Lab = state["lab"]
+    lab.forget_failures(CODEC)
+    viewer = _break_while_watching(lab, CODEC, stops={"failure_mode": "close_after_chunks"},
+                                   afterwards={"failure_mode": "http_error", "failure_status_code": 503})[0]
+    ended = _wait(lambda: viewer.finished, SWITCH_BUDGET_SECONDS)
+    again, seconds = _watch(lab.url(CODEC))
+    backup = lab.opened("backup", "codec-backup")
+    again.stop()
+    viewer.stop()
+    ctx.record("SRC-20", ended and seconds is not None and backup >= 1,
+               f"ended={ended} ({viewer.finish_reason}) reconnect_media_after={seconds}s backup_opened={backup}")
 
 
 def _keeps_playing_from_backup(lab: Lab, original: dict[str, lineup.Entry]) -> tuple[bool, str]:

@@ -16,6 +16,7 @@ from agent import common as lab_common, registry
 from agent.container import container_started_at, get_docker_gateway, wait_for_restart, wait_up
 from agent.suites import suite
 
+from m3undle_lab import access
 from m3undle_lab.api import M3UndleClient, backup_api_capability
 from m3undle_lab.commands import CONTAINER_NAME, HOST_OVERRIDE, SERVICE
 from m3undle_lab.simulator import SimulatorInstance
@@ -349,6 +350,8 @@ def bkr_03(ctx: Any, base_url: str, state: dict[str, object]) -> None:
         lab_common.compose_up_only(SERVICE, extra_compose_files=[HOST_OVERRIDE])
         if not wait_up(base_url, CONTAINER_NAME, health_paths=("/livez", "/health")):
             raise RuntimeError("Clean-database M3Undle did not become healthy")
+        # An empty database asks for passwords again.
+        access.open_access(base_url)
         status, providers = client.get("/api/v1/providers")
         clean = status == 200 and providers == []
         ctx.record("BKR-03", clean, "Started a newly migrated empty database")

@@ -34,6 +34,7 @@ from typing import Any
 from agent.container import get_docker_gateway
 from agent.suites import suite
 
+from m3undle_lab import access
 from m3undle_lab.api import M3UndleClient
 from m3undle_lab.simulator import SimulatorInstance
 
@@ -176,13 +177,8 @@ def _run_hls_cap_01(ctx: _RecordCollector, client: M3UndleClient, stream_urls: l
         )
         return
 
-    auth_status, _ = client._request("PUT", "/api/v1/settings/endpoint-security", body={
-        "enabled": True,
-        "username": XTREAM_USER,
-        "password": XTREAM_PASS,
-    })
-    if auth_status not in (200, 204):
-        ctx.record("HLS-CAP-01", False, f"Could not enable endpoint-security: status={auth_status}")
+    if not access.require_login(client, XTREAM_USER, XTREAM_PASS):
+        ctx.record("HLS-CAP-01", False, "Could not enable endpoint-security")
         return
 
     xtr_status, xtr_body = client._request(
@@ -190,7 +186,7 @@ def _run_hls_cap_01(ctx: _RecordCollector, client: M3UndleClient, stream_urls: l
         f"/player_api.php?username={XTREAM_USER}&password={XTREAM_PASS}&action=get_live_streams",
     )
     if xtr_status != 200 or not isinstance(xtr_body, list) or len(xtr_body) < 3:
-        client._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": False})
+        access.allow_without_login(client)
         ctx.record(
             "HLS-CAP-01", False,
             f"Xtream get_live_streams returned status={xtr_status}"
@@ -203,7 +199,7 @@ def _run_hls_cap_01(ctx: _RecordCollector, client: M3UndleClient, stream_urls: l
     stream_id_c = xtr_body[2].get("stream_id") if isinstance(xtr_body[2], dict) else None
 
     if not stream_id_b or not stream_id_c:
-        client._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": False})
+        access.allow_without_login(client)
         ctx.record("HLS-CAP-01", False, "Could not resolve Xtream stream IDs for channels B and C")
         return
 
@@ -221,7 +217,7 @@ def _run_hls_cap_01(ctx: _RecordCollector, client: M3UndleClient, stream_urls: l
         if line.startswith("http") and any(p in line for p in known_paths)
     ]
     if not authed_stream_urls:
-        client._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": False})
+        access.allow_without_login(client)
         ctx.record("HLS-CAP-01", False, "No stream URLs in the authenticated M3U for channel A")
         return
 
@@ -274,7 +270,7 @@ def _run_hls_cap_01(ctx: _RecordCollector, client: M3UndleClient, stream_urls: l
         t.join(timeout=9.0)
 
     # Disable auth before asserting so failures don't leave the stack in auth mode.
-    client._request("PUT", "/api/v1/settings/endpoint-security", body={"enabled": False})
+    access.allow_without_login(client)
 
     sessions = client.get_active_sessions()
 

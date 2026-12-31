@@ -129,6 +129,46 @@ working copy of `docs/checklist-template.md` — filled in with the currently de
 image/commit/digest and the lab host — under `$M3UNDLE_RUNTIME_DIR/artifacts/checklists/`,
 for a human to work through against `./lab clients up`.
 
+## Passwords
+
+M3Undle asks for a sign-in in the web UI and API and for a login on playback, from the first start. The lab handles that
+in `m3undle_lab/access.py`:
+
+- On an empty database, compose creates the administrator `labadmin` with the lab-only password in
+  `docker-config/docker-compose.yaml`. Set `M3UNDLE_ADMIN_USER` and `M3UNDLE_ADMIN_PASSWORD` in `lab.env` to use your own.
+- `./lab run` signs in and turns both locks off before the suites, so a suite that is not about passwords can call the API
+  and play directly. If the lab database has an administrator the lab doesn't know, the run stops and says so.
+- `./lab up` leaves M3Undle locked, as a new user finds it, and prints who to sign in as.
+- A suite that needs a login uses `access.require_login()` and `access.allow_without_login()`. One that starts with an empty
+  database or other settings uses `stack.restart()`, and calls `access.open_access()` when it is done.
+
+Builds from before passwords were required start open. The lab detects that, so older versions still run, and suites for
+newer features skip.
+
+## What the suites cover
+
+`./lab run` runs all of them. Nothing here needs a real provider, TV or app.
+
+| Suite | What it covers |
+| --- | --- |
+| `first-run` | A new installation is locked everywhere, the setup code from the log creates one administrator, opening up needs a confirmation, and what the `M3UNDLE_ADMIN_*` and `M3UNDLE_AUTH_ENABLED` variables do. Uses an empty database |
+| `upgrade` | The last release with a lineup, tuner and login, replaced by the build under test: locked afterwards, with the same channels, numbers, saved addresses and login. Pulls the old image; set `M3UNDLE_LAB_UPGRADE_FROM` for another version |
+| `auth-gate`, `security` | The web UI sign-in and the playback login, on and off |
+| `logins` | A profile per login, stream limits and their default, disabling one login, changing its password, and who is watching |
+| `playback-port` | The port for use from outside serves playback only, always needs a login, and works behind a proxy, with the Xtream API and with generated HLS |
+| `hdhr`, `hdhr-access` | HDHomeRun discovery, lineup and tuning; its own login switch and allowed networks |
+| `profile-content` | Providers per profile, movie and series categories, shared groups, group order, and saving a group as shared |
+| `profiles`, `multi-source`, `source-fallback` | Switching profiles, combined lineups, and backup sources (below) |
+| `playback-contract`, `hls-movies`, `xtream` | Movies, episodes and the Xtream API; movies supplied as HLS from the M3U address, and that the HLS proxy only opens addresses it handed out |
+| `stream-*` | Relaying, generated HLS, limits, cooldowns, diagnostics and health |
+| `epg`, `build-epg`, `build-vod-series`, `lineup-protection` | Guide data, building without a download, and outages that must not change the lineup |
+| `backup-restore`, `database-maintenance`, `encryption-rotation` | Backups, compacting and keys |
+| `integrations`, `monitoring`, `notifications` | Jellyfin refreshes, metrics, email and Matrix |
+| `simulator-run-mode` | The simulator itself |
+
+Not covered, because it needs the real thing: provider quirks, how TVs, Jellyfin, NextPVR and IPTV apps react when a channel
+switches to its backup, HDHomeRun discovery across a network, and a real reverse proxy or CDN.
+
 ## Provider simulator + test driver
 
 `m3undle_lab/simulator.py` (`SimulatorInstance`) and `m3undle_lab/api.py` (`M3UndleClient`)
@@ -187,6 +227,10 @@ fixture is in use.
 sources and checks which provider serves each viewer: when the primary fails, hangs, drops the connection, sends no media or
 is at its stream limit, over TS and generated HLS, with several viewers, when the primary recovers, and after the
 primary provider is disabled or deleted. It restarts the M3Undle container once.
+
+`SRC-14` to `SRC-21` stop the primary while a channel is being watched: the viewer has to continue from the backup on the same
+connection, without timestamps jumping back, whether the primary ends, goes silent or can't be reached. They also cover two viewers,
+a primary that recovers, every source being down for a while, generated HLS, and a backup with other codecs.
 
 Both ask the running build what it supports, so older builds skip, without failing, whatever they predate.
 
