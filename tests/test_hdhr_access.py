@@ -2,17 +2,17 @@
 
 Many HDHomeRun apps can't send a login, so its login can be switched off by
 itself. The allowed networks then decide who gets in. Requests are made to the
-host's address on the lab network, because loopback is always allowed.
+host's own network address, because loopback is always allowed.
 """
 
 from __future__ import annotations
 
+import socket
 import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlparse
 
-from agent.container import get_docker_gateway
 from agent.suites import suite
 
 from m3undle_lab import access
@@ -36,6 +36,13 @@ def _ready(ctx: Any, state: dict[str, Any], test_id: str) -> bool:
     return False
 
 
+def _host_address() -> str:
+    """This host's own address on its network. Connecting a UDP socket picks it without sending anything."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(("192.0.2.1", 9))
+        return str(probe.getsockname()[0])
+
+
 def _set(state: dict[str, Any], **changes: Any) -> int:
     return state["client"]._request("PUT", HDHR, body=state["settings"] | changes)[0]
 
@@ -55,12 +62,11 @@ def _answers(state: dict[str, Any], query: str = "") -> dict[str, int | None]:
 @SUITE.setup
 def setup(base_url: str) -> dict[str, Any]:
     state: dict[str, Any] = {"ready": False, "reason": ""}
-    gateway = get_docker_gateway("m3undle-lab_media")
-    if not access.starts_locked(base_url) or not gateway:
-        state["reason"] = "Needs a build with a separate HDHomeRun login switch, and the lab network on this host"
+    if not access.starts_locked(base_url):
+        state["reason"] = "This M3Undle build has no separate HDHomeRun login switch"
         return {"state": state}
     client = state["client"] = M3UndleClient(base_url)
-    state["address"] = f"http://{gateway}:{urlparse(base_url).port}"
+    state["address"] = f"http://{_host_address()}:{urlparse(base_url).port}"
     simulator = state["simulator"] = start_reachable(FIXTURE, SIM_PORT, suite=SUITE.name)
     if not client.setup(playlist_url=simulator.playlist_url, provider_name=f"hdhr-access-{int(time.time())}"):
         raise RuntimeError(f"Provider setup failed: {client.last_setup_error}")

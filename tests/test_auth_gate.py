@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from agent import common as lab_common
 from agent.container import wait_up
 from agent.suites import suite
 
+from m3undle_lab.api import M3UndleClient
 from m3undle_lab.commands import CONTAINER_NAME, HOST_OVERRIDE
+from m3undle_lab.simulator import start_reachable
 
 
 SUITE = suite("auth-gate", group="core", order=100)
+SIM_PORT = 19040
+FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "providers" / "provider-a.json"
 AUTH_ENABLED_ENV = "M3UNDLE_AUTH_ENABLED"
 ADMIN_USER_ENV = "M3UNDLE_ADMIN_USER"
 ADMIN_PASSWORD_ENV = "M3UNDLE_ADMIN_PASSWORD"
@@ -81,7 +87,14 @@ def setup(base_url: str) -> dict[str, object]:
         base_url, "/api/v1/settings/endpoint-security", method="PUT",
         body={"enabled": False, "confirmWithoutLogins": True},
     )
-    return {"state": {}}
+    # A small lineup of its own: the one already in the lab database can take longer to send than a request may last.
+    simulator = start_reachable(FIXTURE, SIM_PORT, suite=SUITE.name)
+    state: dict[str, object] = {"simulator": simulator}
+    client = M3UndleClient(base_url)
+    if not client.setup(playlist_url=simulator.playlist_url, provider_name=f"auth-gate-{int(time.time())}"):
+        simulator.stop()
+        raise RuntimeError(f"Provider setup failed: {client.last_setup_error}")
+    return {"state": state}
 
 
 @SUITE.case("AUTH-01")
@@ -135,8 +148,9 @@ def auth_05(ctx, base_url: str, state: dict[str, object]) -> None:
 def auth_06(ctx, base_url: str, state: dict[str, object]) -> None:
     if _gate_ready(ctx, state, "AUTH-06"):
         status, body = _request(base_url, "/m3u/m3undle.m3u")
-        valid = status in (200, 503) and not (status == 200 and "#EXTM3U" not in body)
-        ctx.record("AUTH-06", valid, f"expected client delivery without UI auth, got {status}")
+        channels = body.count("#EXTINF")
+        ctx.record("AUTH-06", status == 200 and channels > 0,
+                   f"expected client delivery without UI auth, got {status} with {channels} channels")
 
 
 @SUITE.case("AUTH-07")
@@ -150,3 +164,8 @@ def auth_07(ctx, base_url: str, state: dict[str, object]) -> None:
 def auth_restore(ctx, base_url: str, state: dict[str, object]) -> None:
     restored, detail = _restore(base_url, state)
     ctx.record("AUTH-RESTORE", restored, detail)
+
+
+@SUITE.teardown
+def teardown(state: dict[str, object]) -> None:
+    state["simulator"].stop()
