@@ -97,9 +97,24 @@ def _profiles():
         return [row[0] for row in conn.execute("SELECT name FROM profiles")]
 
 
+def test_suites_start_with_an_empty_database(run_environment, monkeypatch):
+    seen = []
+
+    def run_suites(*_, **__):
+        seen.append((common.runtime_data_dir() / "m3undle.db").exists())
+        raise RuntimeError("runner failed")
+
+    monkeypatch.setattr(commands, "run_suites", run_suites)
+    with pytest.raises(RuntimeError, match="runner failed"):
+        commands.handle_run(run_environment, None)
+    assert seen == [False]
+    assert _profiles() == ["mine"]
+
+
 def _damage(*_, **__):
     with contextlib.closing(sqlite3.connect(common.runtime_data_dir() / "m3undle.db")) as conn:
-        conn.execute("UPDATE profiles SET name = 'hls-test-1'")
+        conn.execute("CREATE TABLE profiles (name TEXT)")
+        conn.execute("INSERT INTO profiles VALUES ('hls-test-1')")
         conn.commit()
     raise RuntimeError("runner failed")
 

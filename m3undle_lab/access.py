@@ -116,7 +116,7 @@ def administrator(base_url: str) -> Browser:
         return browser
     raise SystemExit(
         f"Could not sign in to M3Undle as '{username}'. This lab database has another administrator. Set "
-        f"{ADMIN_USER_ENV} and {ADMIN_PASSWORD_ENV} in lab.env to that account, or start empty with --fresh."
+        f"{ADMIN_USER_ENV} and {ADMIN_PASSWORD_ENV} in lab.env to that account."
     )
 
 

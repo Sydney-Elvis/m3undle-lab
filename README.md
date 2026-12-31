@@ -69,9 +69,9 @@ commit, since the two can diverge (a platform-specific build issue, a broken pub
   deployed image instead of rebuilding, but still redeploys fresh, still runs suites, and
   still tears down.
 
-`run` saves the lab database before the suites and restores it afterwards, pass or fail, so your own
-providers, profiles, mappings, settings and active profile survive. The suites themselves delete every
-provider they find.
+`run` saves the lab database, runs the suites on an empty one, and restores the saved one afterwards, pass or
+fail. Your own providers, profiles, mappings, settings and active profile survive, and their size doesn't affect
+the results.
 
 - With `--keep`, or if a run is killed, the saved setup stays in `saved-state/` in the runtime
   directory. The next `up`, `run`, `build` or `pull` restores it, discarding whatever is in the lab by
@@ -97,7 +97,7 @@ is the first migrated suite: its registered `AUTH-01` through `AUTH-07` cases (p
 deterministic restoration) can be run with:
 
 ```bash
-./lab run --fresh --only auth-gate
+./lab run --only auth-gate
 # Future ports may be selected as a group, for example:
 ./lab run --test-group core
 # Or leave it running afterward to inspect a failure:
@@ -137,7 +137,7 @@ in `m3undle_lab/access.py`:
 - On an empty database, compose creates the administrator `labadmin` with the lab-only password in
   `docker-config/docker-compose.yaml`. Set `M3UNDLE_ADMIN_USER` and `M3UNDLE_ADMIN_PASSWORD` in `lab.env` to use your own.
 - `./lab run` signs in and turns both locks off before the suites, so a suite that is not about passwords can call the API
-  and play directly. If the lab database has an administrator the lab doesn't know, the run stops and says so.
+  and play directly.
 - `./lab up` leaves M3Undle locked, as a new user finds it, and prints who to sign in as.
 - A suite that needs a login uses `access.require_login()` and `access.allow_without_login()`. One that starts with an empty
   database or other settings uses `stack.restart()`, and calls `access.open_access()` when it is done.

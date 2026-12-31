@@ -259,7 +259,7 @@ def _configure_run(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Rerun without rebuilding -- redeploy the currently-tagged image fresh, then run suites",
     )
-    parser.add_argument("--fresh", action="store_true", help="Reset only M3Undle's SQLite database before running")
+    parser.add_argument("--fresh", action="store_true", help="Don't save the lab database: it is empty after the run too")
     parser.add_argument("--keep", action="store_true", help="Leave M3Undle running after the run instead of tearing it down")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--only", metavar="SUITE", help="Run one registered suite by name")
@@ -301,7 +301,7 @@ def _describe_run_plan(args: argparse.Namespace) -> RunPlan:
         plan.add("Resolved source", "currently deployed image (no rebuild)")
         plan.add("Source action", "redeploy current image, recreate stack")
 
-    plan.add("Clean mode", "reset SQLite database" if args.fresh else "none")
+    plan.add("Database", "empty for the run" + (", and afterwards (--fresh)" if args.fresh else ""))
     selection = args.only or (f"group {args.test_group}" if args.test_group else "all")
     if args.case:
         selection += f", case {args.case}"
@@ -336,6 +336,8 @@ def handle_run(args: argparse.Namespace, config: object) -> int:
     state = _saved_state()
     state.save()
     try:
+        # A large lineup of the user's own would slow the first suites down until their requests time out.
+        registry.get_database_plugin().reset()
         return _deploy_and_run_suites(args, selected, started_at)
     finally:
         if args.keep:

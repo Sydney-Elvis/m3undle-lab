@@ -1,9 +1,10 @@
 """Keep a lab run from destroying the setup that was there before it.
 
 Suites delete every provider, create profiles, change settings and switch the
-active profile. ``lab run`` therefore saves the database before the suites and
-puts it back afterwards. A save that is still here when the next deploy starts
-means the last run was killed, or used ``--keep``; it is restored then.
+active profile. ``lab run`` therefore saves the database, runs the suites on an
+empty one, and puts the saved one back afterwards. A save that is still here
+when the next deploy starts means the last run was killed, or used ``--keep``;
+it is restored then.
 
 Everything here needs the container to be STOPPED; commands.py sees to that.
 Stdlib only, so it can be unit-tested without Docker.
