@@ -18,7 +18,7 @@ runtime.configure(repo_root=ROOT, product_name="m3undle", env_prefix="M3UNDLE")
 
 from agent.commands import report
 from agent.suites import run_suites, suite
-from m3undle_lab import commands
+from m3undle_lab import commands, database
 
 
 @pytest.fixture
@@ -44,7 +44,7 @@ def run_environment(monkeypatch, tmp_path):
     target = suite("notifications")
     target.case("NOTIF-01")(lambda ctx: ctx.fail("NOTIF-01", "tls_failed"))
     monkeypatch.setattr(commands, "discover_suites", lambda _: [target])
-    arguments = SimpleNamespace(target=None, pull=None, local=False, no_deploy=True, fresh=False,
+    arguments = SimpleNamespace(target=None, pull=None, local=False, no_deploy=True,
                                 keep=False, only=None, test_group=None, case=None, yes=True)
     return arguments
 
@@ -53,23 +53,17 @@ def run_environment(monkeypatch, tmp_path):
 def test_run_records_failures_before_teardown_and_preserves_history(run_environment, monkeypatch, capsys, keep):
     arguments = run_environment
     arguments.keep = keep
-    teardowns = []
-
-    def restore(self):
-        pointer = common.read_latest_artifact_record()
-        assert pointer is not None
-        teardowns.append(pointer["summary_path"])
-        original_restore(self)
-
-    original_restore = commands.SavedState.restore
-    monkeypatch.setattr(commands.SavedState, "restore", restore)
+    recorded_at_stop = []
+    monkeypatch.setattr(commands, "_stop_stack", lambda: recorded_at_stop.append(common.read_latest_artifact_record()))
     assert commands.handle_run(arguments, None) == 1
     first = common.read_latest_artifact_record()
     assert commands.handle_run(arguments, None) == 1
     second = common.read_latest_artifact_record()
     assert first["summary_path"] != second["summary_path"]
     assert Path(first["summary_path"]).is_file()
-    assert len(teardowns) == (1 if keep else 2)  # --keep: restored by the second run
+    # Each run stops the stack before it starts, and afterwards unless --keep.
+    expected = [None, first] if keep else [None, first, first, second]
+    assert recorded_at_stop == expected
     view, error = report.load_latest_run_view()
     assert error is None and view["failed"] == 1 and view["status"] == "FAIL"
     assert view["product_commit"] == "product-commit" and view["lab_commit"] == "lab-commit"
@@ -81,10 +75,11 @@ def test_run_records_failures_before_teardown_and_preserves_history(run_environm
 
 
 def test_teardown_failure_does_not_lose_saved_results(run_environment, monkeypatch):
-    def broken_restore(self):
-        raise RuntimeError("compose down failed")
+    def stop():
+        if common.read_latest_artifact_record() is not None:
+            raise RuntimeError("compose down failed")
 
-    monkeypatch.setattr(commands.SavedState, "restore", broken_restore)
+    monkeypatch.setattr(commands, "_stop_stack", stop)
     with pytest.raises(RuntimeError, match="compose down failed"):
         commands.handle_run(run_environment, None)
     pointer = common.read_latest_artifact_record()
@@ -92,54 +87,39 @@ def test_teardown_failure_does_not_lose_saved_results(run_environment, monkeypat
     assert json.loads(Path(pointer["summary_path"]).read_text())["suites"][0]["failed"] == 1
 
 
-def _profiles():
-    with contextlib.closing(sqlite3.connect(common.runtime_data_dir() / "m3undle.db")) as conn:
-        return [row[0] for row in conn.execute("SELECT name FROM profiles")]
-
-
-def test_suites_start_with_an_empty_database(run_environment, monkeypatch):
-    seen = []
+@pytest.mark.parametrize("keep", [False, True])
+def test_suites_get_an_empty_database_and_leave_the_own_one_alone(run_environment, monkeypatch, keep):
+    run_environment.keep = keep
+    own = common.runtime_data_dir() / "m3undle.db"
+    before = own.read_bytes()
+    found = []
 
     def run_suites(*_, **__):
-        seen.append((common.runtime_data_dir() / "m3undle.db").exists())
+        assert database.data_dir() == common.runtime_dir() / "test-data"
+        test_database = database.data_dir() / "m3undle.db"
+        found.append(test_database.exists())
+        test_database.write_bytes(b"left by a suite")
         raise RuntimeError("runner failed")
 
     monkeypatch.setattr(commands, "run_suites", run_suites)
-    with pytest.raises(RuntimeError, match="runner failed"):
-        commands.handle_run(run_environment, None)
-    assert seen == [False]
-    assert _profiles() == ["mine"]
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="runner failed"):
+            commands.handle_run(run_environment, None)
+    assert found == [False, False]
+    assert own.read_bytes() == before
+    # What comes next in this process, such as `up`, uses the own data again.
+    assert database.data_dir() == common.runtime_data_dir()
 
 
-def _damage(*_, **__):
-    with contextlib.closing(sqlite3.connect(common.runtime_data_dir() / "m3undle.db")) as conn:
-        conn.execute("CREATE TABLE profiles (name TEXT)")
-        conn.execute("INSERT INTO profiles VALUES ('hls-test-1')")
-        conn.commit()
-    raise RuntimeError("runner failed")
+def test_compose_mounts_the_folder_the_lab_reads():
+    template = (ROOT / "docker-config" / "docker-compose.yaml").read_text(encoding="utf-8")
+    assert f"./${{{database.DATA_FOLDER_ENV}:-data}}:/data" in template
 
 
-def test_runner_exception_still_stops_and_restores(run_environment, monkeypatch):
-    stops = []
-    monkeypatch.setattr(commands, "_stop_stack", lambda: stops.append(True))
-    monkeypatch.setattr(commands, "run_suites", _damage)
-    with pytest.raises(RuntimeError, match="runner failed"):
-        commands.handle_run(run_environment, None)
-    assert len(stops) == 2  # before the save, before the restore
-    assert _profiles() == ["mine"]
-
-
-def test_kept_run_is_restored_by_the_next_up(run_environment, monkeypatch):
-    run_environment.keep = True
-    monkeypatch.setattr(commands, "run_suites", _damage)
-    with pytest.raises(RuntimeError, match="runner failed"):
-        commands.handle_run(run_environment, None)
-    assert _profiles() == ["hls-test-1"]
-
-    monkeypatch.setattr(commands, "_print_connection_info", lambda: None)
-    up = SimpleNamespace(target=None, pull=None, local=False, refresh=False)
-    assert commands.handle_up(up, None) == 0
-    assert _profiles() == ["mine"]
+def test_up_does_not_hide_a_setup_saved_by_an_older_lab(run_environment):
+    (common.runtime_dir() / "saved-state").mkdir()
+    with pytest.raises(SystemExit, match="saved-state"):
+        commands.handle_up(SimpleNamespace(target=None, pull=None, local=False, refresh=False), None)
 
 
 def test_stop_stack_refuses_to_continue_while_the_container_runs(run_environment, monkeypatch):

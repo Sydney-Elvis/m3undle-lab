@@ -22,8 +22,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent import common as lab_common
-
+from m3undle_lab import database
 from m3undle_lab.api import M3UndleClient
 
 MULTI_SOURCE_MIGRATION = "AddPublishedChannelIdentity"
@@ -72,7 +71,7 @@ def has_multi_source(data_dir: Path | None = None) -> bool:
 
     Read from a copy of the database, so a live WAL is never opened in place.
     """
-    source = (data_dir or lab_common.runtime_data_dir()) / "m3undle.db"
+    source = (data_dir or database.data_dir()) / "m3undle.db"
     with tempfile.TemporaryDirectory() as temp:
         for suffix in ("", "-wal"):
             path = source.with_name(source.name + suffix)

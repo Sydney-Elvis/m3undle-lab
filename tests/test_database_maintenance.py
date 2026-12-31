@@ -25,7 +25,7 @@ from agent import common as lab_common
 from agent.container import get_docker_gateway, wait_up
 from agent.suites import suite
 
-from m3undle_lab import db_maintenance as dbm
+from m3undle_lab import database, db_maintenance as dbm
 from m3undle_lab.api import HoldOpenStream, M3UndleClient
 from m3undle_lab.commands import CONTAINER_NAME, HOST_OVERRIDE, SERVICE
 from m3undle_lab.simulator import SimulatorInstance
@@ -119,7 +119,7 @@ def setup(base_url: str) -> dict[str, Any]:
         "client": None,
         "simulator": None,
         "stream": None,
-        "data_dir": lab_common.runtime_data_dir(),
+        "data_dir": database.data_dir(),
     }
     if _safe_target(base_url):
         return {"state": state}

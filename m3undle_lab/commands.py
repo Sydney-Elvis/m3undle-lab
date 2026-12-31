@@ -18,8 +18,7 @@ from agent.reporting.suites import write_suite_run_summary
 
 from . import access
 from .analysis import M3UndleAnalysis
-from .database import M3UndleDatabase
-from .saved_state import SavedState
+from .database import M3UndleDatabase, data_dir, separate_test_data
 from .settings import M3UndleSettings
 from . import clients as _clients  # noqa: F401 - class decorators register product clients
 
@@ -101,12 +100,8 @@ def _host_compose_up() -> None:
     _wait_healthy()
 
 
-def _saved_state() -> SavedState:
-    return SavedState(lab_common.runtime_dir(), lab_common.runtime_data_dir())
-
-
 def _stop_stack() -> None:
-    """Stop M3Undle and make sure of it: the database is about to be copied or replaced."""
+    """Stop M3Undle and make sure of it: the database is about to be replaced."""
     # check=False because compose rejects the file outright when no image was ever deployed.
     lab_common.run(lab_common.compose_command("down", "--remove-orphans", extra_compose_files=[HOST_OVERRIDE]), check=False)
     result = lab_common.run_capture(
@@ -116,13 +111,12 @@ def _stop_stack() -> None:
         raise SystemExit(f"Could not confirm that {CONTAINER_NAME} is stopped; leaving its database alone.")
 
 
-def _restore_leftover_state() -> None:
-    """Restore the setup saved by a run that was killed or used --keep."""
-    state = _saved_state()
-    if state.pending:
-        print("Restoring the lab setup saved by an earlier run (killed, or --keep)...", flush=True)
-        _stop_stack()
-        state.restore()
+def _check_for_old_save() -> None:
+    """Runs used to swap the database. One that was killed then left the real one in saved-state/."""
+    saved = lab_common.runtime_dir() / "saved-state"
+    if saved.is_dir():
+        raise SystemExit(f"An earlier version of the lab left your setup in {saved}. Stop M3Undle, delete "
+                         f"m3undle.db* in {data_dir()}, move the saved m3undle.db there and delete {saved}.")
 
 
 def _build_and_deploy(target: str | None, *, local: bool) -> str:
@@ -167,7 +161,7 @@ def _configure_build(parser: argparse.ArgumentParser) -> None:
 
 @registry.command("build", help="Build and deploy M3Undle with the automated host-network topology", configure=_configure_build)
 def handle_build(args: argparse.Namespace, config: object) -> int:
-    _restore_leftover_state()
+    _check_for_old_save()
     image = _build_and_deploy(args.target, local=args.local)
     _wait_healthy()
     print(f"M3Undle image {image} built, deployed, and healthy.", flush=True)
@@ -180,7 +174,7 @@ def _configure_pull(parser: argparse.ArgumentParser) -> None:
 
 @registry.command("pull", help="Pull and deploy a published GHCR release tag", configure=_configure_pull)
 def handle_pull(args: argparse.Namespace, config: object) -> int:
-    _restore_leftover_state()
+    _check_for_old_save()
     image = _pull_and_deploy(args.tag)
     _wait_healthy()
     print(f"M3Undle image {image} pulled, deployed, and healthy.", flush=True)
@@ -216,7 +210,7 @@ def _validate_up_options(args: argparse.Namespace) -> None:
 def handle_up(args: argparse.Namespace, config: object) -> int:
     _validate_up_options(args)
     if not args.refresh:
-        _restore_leftover_state()
+        _check_for_old_save()
     if args.refresh:
         _, image = lab_common.deploy_current_branch(extra_compose_files=[HOST_OVERRIDE], service=SERVICE)
         _wait_healthy()
@@ -259,7 +253,6 @@ def _configure_run(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Rerun without rebuilding -- redeploy the currently-tagged image fresh, then run suites",
     )
-    parser.add_argument("--fresh", action="store_true", help="Don't save the lab database: it is empty after the run too")
     parser.add_argument("--keep", action="store_true", help="Leave M3Undle running after the run instead of tearing it down")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--only", metavar="SUITE", help="Run one registered suite by name")
@@ -301,13 +294,12 @@ def _describe_run_plan(args: argparse.Namespace) -> RunPlan:
         plan.add("Resolved source", "currently deployed image (no rebuild)")
         plan.add("Source action", "redeploy current image, recreate stack")
 
-    plan.add("Database", "empty for the run" + (", and afterwards (--fresh)" if args.fresh else ""))
+    plan.add("Database", "a new one in test-data/; the one 'up' uses is left alone")
     selection = args.only or (f"group {args.test_group}" if args.test_group else "all")
     if args.case:
         selection += f", case {args.case}"
     plan.add("Suites", selection)
     plan.add("Teardown", "leave running (--keep)" if args.keep else "stop after run")
-    plan.add("Lab setup", "saved; restored by the next up/run (--keep)" if args.keep else "saved, then restored after run")
     return plan
 
 
@@ -328,25 +320,17 @@ def handle_run(args: argparse.Namespace, config: object) -> int:
     if not (args.pull or args.target or args.local) and lab_common.get_current_image() is None:
         raise SystemExit("No image is deployed. Pass a target, --pull, or run './lab build <branch>' first.")
 
-    _restore_leftover_state()
     _stop_stack()
-    if args.fresh:
-        # Asked for explicitly, so the reset is permanent: the empty state is what gets saved.
+    with separate_test_data():
         registry.get_database_plugin().reset()
-    state = _saved_state()
-    state.save()
-    try:
-        # A large lineup of the user's own would slow the first suites down until their requests time out.
-        registry.get_database_plugin().reset()
-        return _deploy_and_run_suites(args, selected, started_at)
-    finally:
-        if args.keep:
-            print("M3Undle left running with test data (--keep). The next './lab up' or './lab run' "
-                  "restores the setup from before this run.", flush=True)
-        else:
-            _stop_stack()
-            state.restore()
-            print("M3Undle stopped, and the lab setup from before the run restored.", flush=True)
+        try:
+            return _deploy_and_run_suites(args, selected, started_at)
+        finally:
+            if args.keep:
+                print("M3Undle left running with test data (--keep). './lab up' goes back to your own setup.", flush=True)
+            else:
+                _stop_stack()
+                print("M3Undle stopped.", flush=True)
 
 
 def _deploy_and_run_suites(args: argparse.Namespace, selected: list[Suite], started_at: datetime) -> int:

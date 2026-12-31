@@ -1,7 +1,7 @@
 """Lab suite for a new installation: everything is locked until its owner sets it up.
 
 Replaces the lab's database several times, always with an empty one. `lab run`
-saves the database before the suites and restores it afterwards. Builds that
+keeps the test database apart from the one ``lab up`` uses. Builds that
 start without passwords skip every case.
 """
 

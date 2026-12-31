@@ -69,15 +69,12 @@ commit, since the two can diverge (a platform-specific build issue, a broken pub
   deployed image instead of rebuilding, but still redeploys fresh, still runs suites, and
   still tears down.
 
-`run` saves the lab database, runs the suites on an empty one, and restores the saved one afterwards, pass or
-fail. Your own providers, profiles, mappings, settings and active profile survive, and their size doesn't affect
-the results.
+The two have separate data in the runtime directory:
 
-- With `--keep`, or if a run is killed, the saved setup stays in `saved-state/` in the runtime
-  directory. The next `up`, `run`, `build` or `pull` restores it, discarding whatever is in the lab by
-  then. `up --refresh` and `recreate` leave the test data alone.
-- `--fresh` is a permanent reset: the lab is empty after the run too.
-- `saved-state.previous/` holds the last setup that was restored, in case you need it.
+- `up`, `build`, `pull` and `recreate` use `data/`. Your own providers, profiles, mappings and lineups stay there.
+- `run` uses `test-data/` and starts with an empty database every time. It never touches `data/`.
+- After `run --keep`, M3Undle runs with the test data until the next `up`, `build`, `pull`, `recreate` or `run`.
+- `recreate --fresh` empties the database in `data/`.
 
 A typical release flow, each step left running only long enough to check it, then torn down
 by `run` itself:
@@ -212,7 +209,7 @@ Once an image with settings archives is deployed, a clean lab instance can be se
 synthetic fixture without restoring mappings, users, history, or caches:
 
 ```bash
-./lab run --fresh
+./lab recreate --fresh
 ./lab settings import fixtures/settings/lab-baseline.m3undle-backup
 ```
 

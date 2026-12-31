@@ -26,7 +26,8 @@ services:
     volumes:
       - ./.config:/config
       - ./m3u_data:/m3u_data
-      - ./data:/data
+      # `lab run` sets this to test-data.
+      - ./${LAB_DATA_FOLDER:-data}:/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "--fail", "http://localhost:8080/livez"]
